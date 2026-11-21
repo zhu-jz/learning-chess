@@ -319,6 +319,14 @@ static int piece_color(int piece)
     return BLACK;
 }
 
+/* Use the white piece codes as color-independent types; EMPTY stays zero. */
+static int piece_type(int piece)
+{
+    if (piece >= BLACK_PAWN)
+        return piece - (BLACK_PAWN - WHITE_PAWN);
+    return piece;
+}
+
 /* Teaching values in centipawns: one pawn is worth 100. Kings do not have a
    material price; search will handle checkmate separately from evaluation. */
 static int piece_value(int piece)
@@ -352,13 +360,23 @@ static int evaluate(const struct Position *position)
     return score;
 }
 
-static void read_eval_command(const struct Position *position)
+/* Each occupied square selects one of 768 rows of NNUE weights.
+   Orient the board using the king of the player whose view we are building. */
+static int nnue_input_index(int piece, int square, int perspective, int king_square)
 {
-    if (strtok(NULL, " \t\r") != NULL) {
-        puts("info string Invalid eval command");
-        return;
-    }
-    printf("info string eval material cp %d\n", evaluate(position));
+    int rank = square / 8;
+    int file = square % 8;
+    if (perspective == BLACK)
+        rank = 7 - rank;
+    if (king_square % 8 >= 4)
+        file = 7 - file;
+
+    /* Six groups for our pieces, then six for the opponent's pieces.
+       Within each color they run from pawn through king. */
+    int group = piece_type(piece) - WHITE_PAWN;
+    if (piece_color(piece) != perspective)
+        group += 6;
+    return group * 64 + rank * 8 + file;
 }
 
 /* Test the piece's attack pattern, without considering its own king's safety.
@@ -454,6 +472,35 @@ static int find_king(const struct Position *position, int color)
         }
     }
     return king_square;
+}
+
+static void read_eval_command(const struct Position *position)
+{
+    char *argument = strtok(NULL, " \t\r");
+    if (argument == NULL) {
+        printf("info string eval material cp %d\n", evaluate(position));
+        return;
+    }
+    if (strcmp(argument, "inputs") != 0 || strtok(NULL, " \t\r") != NULL) {
+        puts("info string Invalid eval command");
+        return;
+    }
+
+    int white_king = find_king(position, WHITE);
+    int black_king = find_king(position, BLACK);
+    if (white_king == -1 || black_king == -1) {
+        puts("info string Cannot map NNUE inputs: expected exactly one king of each color");
+        return;
+    }
+    for (int square = 0; square < 64; square++) {
+        int piece = position->board[square];
+        if (piece != EMPTY) {
+            printf("info string input %c%c %c white %d black %d\n",
+                   'a' + square % 8, '1' + square / 8, piece_symbols[piece],
+                   nnue_input_index(piece, square, WHITE, white_king),
+                   nnue_input_index(piece, square, BLACK, black_king));
+        }
+    }
 }
 
 /* Return 1 for check, 0 for no check, or -1 for a missing or duplicate king.
@@ -1022,14 +1069,6 @@ static void read_see_command(const struct Position *position)
         return;
     }
     printf("info string see cp %d\n", static_exchange(position, move));
-}
-
-/* Use the white piece codes as color-independent types; EMPTY stays zero. */
-static int piece_type(int piece)
-{
-    if (piece >= BLACK_PAWN)
-        return piece - (BLACK_PAWN - WHITE_PAWN);
-    return piece;
 }
 
 static int exchange_price(int piece)

@@ -1151,10 +1151,25 @@ class UciTests(unittest.TestCase):
         self.send(" \teval \t\r\n")
         self.expect("info string eval material cp 0")
         self.expect_eval(0)
-        for command in ["eval white", "eval extra words"]:
+        for command in ["eval white", "eval extra words", "eval inputs extra"]:
             self.send(command + "\n")
             self.expect("info string Invalid eval command")
         self.expect_position(SAMPLE_POSITION)
+        self.send("quit\n")
+        self.expect_exit()
+
+    def test_nnue_input_rows_before_and_after_a3(self):
+        fen = "4k3/8/8/8/8/8/P7/4K3 w - - 0 1"
+        for moves, pawn in [("", "a2 P white 15 black 439"),
+                            (" moves a2a3", "a3 P white 23 black 431")]:
+            self.send(f"position fen {fen}{moves}\neval inputs\nisready\n")
+            self.expect("info string input e1 K white 323 black 763")
+            self.expect("info string input " + pawn)
+            self.expect("info string input e8 k white 763 black 323")
+            self.expect("readyok")
+        for board in [{"e1": "K"}, {"e1": "K", "d1": "K", "e8": "k"}]:
+            self.send("position fen " + fen_with_pieces(board) + "\neval inputs\n")
+            self.expect("info string Cannot map NNUE inputs: expected exactly one king of each color")
         self.send("quit\n")
         self.expect_exit()
 

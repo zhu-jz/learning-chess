@@ -2919,6 +2919,56 @@ trace executable as in lesson 51 and run:
 .\.venv\Scripts\python.exe -B tests\compare_opening.py build\trace-moves.exe
 ```
 
+## Lesson 58 — Which NNUE input changes after a3?
+
+The reference network has 768 input rows. Each row holds the weights
+for one piece on one square, seen from one player's point of view.
+Both players use the same table. Its first six groups are friendly
+pawns, knights, bishops, rooks, queens, and kings, in that order.
+The next six groups are the opposing pieces in the same order.
+There are 64 squares in each group.
+
+To find the square within a group, start with file and rank counted
+from zero. For Black's view, reverse the rank. For either view, look
+at that player's king. If it stands on files e through h, reverse the
+file of every piece. This puts the player's home rank first and their
+king on the a-through-d half of the network's board. The row number is
+`group * 64 + rank * 8 + file`.
+
+In the starting position, both kings stand on the e-file, so the
+white a-pawn appears on the h-file in both views. White sees a
+friendly pawn in group 0. Black sees an opposing pawn in group 6.
+
+| View | Pawn on a2 | Input row | Pawn on a3 | Input row |
+| --- | --- | ---: | --- | ---: |
+| White | h2 | 15 | h3 | 23 |
+| Black | h7 | 439 | h6 | 431 |
+
+For example, Black's row for the pawn on a3 is `6 * 64 + 5 * 8 + 7 = 431`.
+The move changes whose turn it is. Both views still exist, and each
+of the other 31 pieces keeps its input row.
+
+Run these commands in the engine to inspect both views of every occupied
+square. Compare the lines beginning with `info string input a2` and
+`info string input a3`.
+
+```text
+position startpos
+eval inputs
+position startpos moves a2a3
+eval inputs
+```
+
+The following check asks the reference to visit each occupied square
+in isolation. It compares the 64 weights selected by our row number
+with the row used by the reference. Additional positions place the two
+kings on different sides of the d/e boundary. Search still uses the
+material score at this lesson.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_nnue_inputs.py build\learning-chess.exe
+```
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
