@@ -1,4 +1,4 @@
-"""Write the reference network's input weights as ordinary C arrays."""
+"""Write the reference network's weights and scaling constants as ordinary C data."""
 
 from pathlib import Path
 import runpy
@@ -31,6 +31,21 @@ def main():
                 assert len(row) == 64
                 lines.append("    { " + ", ".join(map(str, row)) + " },")
     lines.append("};")
+    output = network["OUTPUT_WEIGHTS"]
+    assert len(output) == 128
+    lines += [
+        "",
+        f"enum {{ NNUE_QA = {network['NETWORK_QA']}, NNUE_QB = {network['NETWORK_QB']},",
+        f"       NNUE_SCORE_SCALE = {network['NETWORK_SCALE']} }};",
+        f"static const int nnue_output_bias = {network['OUTPUT_BIAS']};",
+        "",
+        "static const short nnue_to_move_weights[NNUE_WIDTH] = {",
+        "    " + ", ".join(map(str, output[:64])),
+        "};",
+        "static const short nnue_opponent_weights[NNUE_WIDTH] = {",
+        "    " + ", ".join(map(str, output[64:])),
+        "};",
+    ]
     with (root / "nnue_weights.h").open("w", encoding="ascii", newline="\n") as header:
         header.write("\n".join(lines) + "\n")
 

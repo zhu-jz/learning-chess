@@ -399,6 +399,31 @@ static void build_nnue_accumulator(const struct Position *position, int perspect
     }
 }
 
+/* Each entry contributes its clipped value squared, times its output weight. */
+static long long nnue_weighted_sum(const int values[], const short weights[])
+{
+    long long sum = 0;
+    for (int column = 0; column < NNUE_WIDTH; column++) {
+        long long value = values[column];
+        if (value < 0)
+            value = 0;
+        if (value > NNUE_QA)
+            value = NNUE_QA;
+        sum += value * value * weights[column];
+    }
+    return sum;
+}
+
+static int nnue_raw_score(const int to_move[], const int opponent[])
+{
+    long long sum = nnue_weighted_sum(to_move, nnue_to_move_weights)
+                  + nnue_weighted_sum(opponent, nnue_opponent_weights);
+    /* Both integer divisions truncate toward zero. Keep the first division
+       before the bias and the final rescaling to match the trained network. */
+    long long biased = sum / NNUE_QA + nnue_output_bias;
+    return (int)(biased * NNUE_SCORE_SCALE / (NNUE_QA * NNUE_QB));
+}
+
 /* Test the piece's attack pattern, without considering its own king's safety.
    Both squares must be valid board indices. The target may be occupied by
    either color: a piece also defends a square occupied by a friendly piece. */
@@ -502,7 +527,9 @@ static void read_eval_command(const struct Position *position)
         return;
     }
     int show_accumulators = strcmp(argument, "accumulators") == 0;
-    if ((!show_accumulators && strcmp(argument, "inputs") != 0) || strtok(NULL, " \t\r") != NULL) {
+    int show_raw = strcmp(argument, "raw") == 0;
+    if ((!show_accumulators && !show_raw && strcmp(argument, "inputs") != 0)
+        || strtok(NULL, " \t\r") != NULL) {
         puts("info string Invalid eval command");
         return;
     }
@@ -513,10 +540,15 @@ static void read_eval_command(const struct Position *position)
         puts("info string Cannot map NNUE inputs: expected exactly one king of each color");
         return;
     }
-    if (show_accumulators) {
+    if (show_accumulators || show_raw) {
         int values[2][NNUE_WIDTH];
         build_nnue_accumulator(position, WHITE, white_king, values[WHITE]);
         build_nnue_accumulator(position, BLACK, black_king, values[BLACK]);
+        if (show_raw) {
+            int side = position->side_to_move;
+            printf("info string eval raw %d\n", nnue_raw_score(values[side], values[1 - side]));
+            return;
+        }
         for (int view = WHITE; view <= BLACK; view++) {
             printf("info string accumulator %s", view == WHITE ? "white" : "black");
             for (int column = 0; column < NNUE_WIDTH; column++)

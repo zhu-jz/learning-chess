@@ -124,6 +124,25 @@ static void expect_move(struct SearchResult result, const char *expected)
     assert(strcmp(text, expected) == 0);
 }
 
+static void test_nnue_output(void)
+{
+    struct Position position;
+    set_start_position(&position);
+    assert(play_uci_move(&position, "a2a3"));
+    int white[NNUE_WIDTH], black[NNUE_WIDTH];
+    build_nnue_accumulator(&position, WHITE, find_king(&position, WHITE), white);
+    build_nnue_accumulator(&position, BLACK, find_king(&position, BLACK), black);
+    assert(nnue_weighted_sum(black, nnue_to_move_weights) == 849879);
+    assert(nnue_weighted_sum(white, nnue_opponent_weights) == -900442);
+    assert(nnue_raw_score(black, white) == 58);
+
+    /* One active column makes the first division observable. Combining
+       the two divisions would round this example to 52. */
+    int active[NNUE_WIDTH] = { 32 };
+    int zero[NNUE_WIDTH] = { 0 };
+    assert(nnue_raw_score(active, zero) == 53);
+}
+
 static void test_repetition(void)
 {
     struct Position a = position_from_fen("4r2k/8/8/8/8/8/8/KN6", "w", "-");
@@ -1577,6 +1596,7 @@ int main(void)
     expect_move(result, "e1c1");
     check_pv(position, result, 0);
 
+    test_nnue_output();
     test_repetition();
     test_selective_depth();
     test_principal_variation_search();

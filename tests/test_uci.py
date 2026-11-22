@@ -1151,7 +1151,7 @@ class UciTests(unittest.TestCase):
         self.send(" \teval \t\r\n")
         self.expect("info string eval material cp 0")
         self.expect_eval(0)
-        for command in ["eval white", "eval extra words", "eval inputs extra", "eval accumulators extra"]:
+        for command in ["eval white", "eval extra words", "eval inputs extra", "eval accumulators extra", "eval raw extra"]:
             self.send(command + "\n")
             self.expect("info string Invalid eval command")
         self.expect_position(SAMPLE_POSITION)
@@ -1169,7 +1169,7 @@ class UciTests(unittest.TestCase):
             self.expect("readyok")
         for board in [{"e1": "K"}, {"e1": "K", "d1": "K", "e8": "k"}]:
             self.send("position fen " + fen_with_pieces(board) + "\n")
-            for command in ["eval inputs", "eval accumulators"]:
+            for command in ["eval inputs", "eval accumulators", "eval raw"]:
                 self.send(command + "\n")
                 self.expect("info string Cannot map NNUE inputs: expected exactly one king of each color")
         self.send("quit\n")
@@ -1186,6 +1186,14 @@ class UciTests(unittest.TestCase):
                 self.assertEqual(len(values), 64)
                 self.assertEqual(values[0], first)
         self.expect_position(START_POSITION)
+        self.send("quit\n")
+        self.expect_exit()
+
+    def test_nnue_raw_opening_scores(self):
+        for moves, score in [("", 64), (" moves a2a3", 58), (" moves e2e4", -157)]:
+            self.send(f"position startpos{moves}\neval raw\n")
+            self.expect(f"info string eval raw {score}")
+            self.expect_eval(0)
         self.send("quit\n")
         self.expect_exit()
 

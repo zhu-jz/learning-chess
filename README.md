@@ -3011,6 +3011,56 @@ against the reference accumulator as well as checking the selected rows.
 .\.venv\Scripts\python.exe -B tests\compare_nnue_inputs.py build\learning-chess.exe
 ```
 
+## Lesson 60 — Turn the accumulators into a raw score
+
+After `a2a3`, Black is to move. The network applies its first set of
+64 output weights to Black's accumulator and its second set to White's.
+For each column, clip the entry to the range 0 through 255, square it,
+and multiply by the corresponding output weight.
+
+Follow column 29, counting from zero. Both entries exceed 255, so they
+give the same square, 65,025. The different output weights determine
+how much each view contributes.
+
+| View after a3 | Entry | Clipped | Weight | Contribution |
+| --- | ---: | ---: | ---: | ---: |
+| Black (to move) | 351 | 255 | 44 | 2,861,100 |
+| White (opponent) | 352 | 255 | −45 | −2,926,125 |
+
+Column zero from lesson 59 also illustrates clipping. Both entries are
+negative, so both contribute zero. Once all 64 columns are included,
+Black contributes 849,879 and White contributes −900,442. Here is the
+rest of the calculation with C integer arithmetic.
+
+```text
+Weighted sum                 849879 - 900442 = -50563
+Divide by 255                -50563 / 255 = -198
+Add the output bias          -198 + 2993 = 2795
+Scale the result             (2795 * 340) / (255 * 64) = 58
+```
+
+Both divisions discard the fractional part toward zero. The first one
+happens before adding the bias. The result is in raw network units
+from the side to move's perspective. The reference applies further
+evaluation adjustments before converting a search score to UCI centipawns.
+
+Try these commands in the engine. The first `eval raw` returns 64 for
+White, the second returns 58 for Black, and the third returns −157 for
+Black. Search still uses the material evaluator at this lesson.
+
+```text
+position startpos
+eval raw
+position startpos moves a2a3
+eval raw
+position startpos moves e2e4
+eval raw
+```
+
+The comparison in lesson 59 also checks each raw score against the reference.
+It includes the position after a3 with the turn changed back to White.
+Swapping the two sets of output weights on that board gives 68 for White.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
