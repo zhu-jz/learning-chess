@@ -3061,6 +3061,59 @@ The comparison in lesson 59 also checks each raw score against the reference.
 It includes the position after a3 with the turn changed back to White.
 Swapping the two sets of output weights on that board gives 68 for White.
 
+## Lesson 61 — From a raw score of 58 to a static evaluation of 67
+
+After `a2a3`, Black's raw NNUE score is 58. To obtain its static
+evaluation, the reference first counts the material on the board.
+It gives each pawn a weight of 592 for this calculation, then adds
+781 per knight, 825 per bishop, 1276 per rook and 2538 per queen.
+Both colors contribute. A capture changes the scale even if the side
+to move and its raw network score are held fixed.
+
+All 32 pieces remain after a3. The 16 pawns contribute 9472 and the
+other pieces contribute 16604, giving a material total of 26076.
+The first opening search starts with zero optimism, and the pawn move
+resets the halfmove clock to zero. These are the steps in C integer
+arithmetic.
+
+```text
+Raw score times its weight       58 * (77045 + 26076) = 5981018
+Optimism times its weight         0 * (7446 + 26076) = 0
+Divide the sum                    5981018 / 88903 = 67
+Subtract the clock deduction      67 - (67 * 0 / 256) = 67
+```
+
+Black is the side to move. Negating its 67 gives White's −67 for a3
+in lesson 57. After e4, the raw score is −157 for Black and the static
+score is −182. From White's side of the board that is +182. These
+values use reference score units, with 208 units per pawn.
+
+Optimism is a signed adjustment supplied by search. The reference
+derives it from the previous root estimate and gives opposite signs to
+the two players. To inspect its effect, `eval static` accepts an optional
+optimism for the side to move, from −136 to +136. Each request defaults
+to zero. After a3, the commands below print 58, 67, and 92 respectively.
+
+```text
+position startpos moves a2a3
+eval raw
+eval static
+eval static 68
+```
+
+The clock deduction uses the score after the material and optimism
+adjustment. For the same board at a hypothetical clock of 64, zero
+optimism gives `67 - (67 * 64 / 256) = 51`. The division discards its
+fraction before the subtraction. The final score is limited to −31743
+through +31743 to reserve higher magnitudes for tablebase and mate scores.
+
+Search still uses material evaluation in this lesson. To compare the
+new inspector with the reference evaluator, run:
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_static_eval.py build\learning-chess.exe
+```
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

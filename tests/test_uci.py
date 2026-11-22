@@ -1151,7 +1151,9 @@ class UciTests(unittest.TestCase):
         self.send(" \teval \t\r\n")
         self.expect("info string eval material cp 0")
         self.expect_eval(0)
-        for command in ["eval white", "eval extra words", "eval inputs extra", "eval accumulators extra", "eval raw extra"]:
+        for command in ["eval white", "eval extra words", "eval inputs extra", "eval accumulators extra",
+                        "eval raw extra", "eval static +", "eval static 1x", "eval static 1 2",
+                        "eval static 137", "eval static -137", "eval static 99999999999999999999"]:
             self.send(command + "\n")
             self.expect("info string Invalid eval command")
         self.expect_position(SAMPLE_POSITION)
@@ -1169,7 +1171,7 @@ class UciTests(unittest.TestCase):
             self.expect("readyok")
         for board in [{"e1": "K"}, {"e1": "K", "d1": "K", "e8": "k"}]:
             self.send("position fen " + fen_with_pieces(board) + "\n")
-            for command in ["eval inputs", "eval accumulators", "eval raw"]:
+            for command in ["eval inputs", "eval accumulators", "eval raw", "eval static"]:
                 self.send(command + "\n")
                 self.expect("info string Cannot map NNUE inputs: expected exactly one king of each color")
         self.send("quit\n")
@@ -1194,6 +1196,21 @@ class UciTests(unittest.TestCase):
             self.send(f"position startpos{moves}\neval raw\n")
             self.expect(f"info string eval raw {score}")
             self.expect_eval(0)
+        self.send("quit\n")
+        self.expect_exit()
+
+    def test_adjusted_nnue_score(self):
+        self.send("position startpos moves a2a3\neval raw\neval static\n")
+        self.expect("info string eval raw 58")
+        self.expect("info string eval static 67")
+        self.send("eval static +68\neval static -68\neval static\n")
+        self.expect("info string eval static 92")
+        self.expect("info string eval static 41")
+        self.expect("info string eval static 67")
+        self.send("position fen rnbqkbnr/pppppppp/8/8/8/P7/1PPPPPPP/RNBQKBNR b - - 64 1\neval static\n")
+        self.expect("info string eval static 51")
+        self.send("position startpos moves e2e4\neval static\n")
+        self.expect("info string eval static -182")
         self.send("quit\n")
         self.expect_exit()
 

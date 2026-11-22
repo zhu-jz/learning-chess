@@ -424,6 +424,48 @@ static int nnue_raw_score(const int to_move[], const int opponent[])
     return (int)(biased * NNUE_SCORE_SCALE / (NNUE_QA * NNUE_QB));
 }
 
+static int exchange_price(int piece)
+{
+    /* Reference units. A king is tried last but has no material price. */
+    static const int prices[] = { 0, 208, 781, 825, 1276, 2538, 0 };
+    return prices[piece_type(piece)];
+}
+
+/* The scale depends on the material still on the board for both sides. */
+static int nnue_material(const struct Position *position)
+{
+    int pawns = 0;
+    int non_pawn[2] = { 0, 0 };
+    for (int square = 0; square < 64; square++) {
+        int piece = position->board[square];
+        if (piece_type(piece) == WHITE_PAWN)
+            pawns++;
+        else if (piece != EMPTY)
+            non_pawn[piece_color(piece)] += exchange_price(piece);
+    }
+    /* The reference stores White's total in the low 16 bits. Only an
+       artificial FEN can carry a unit into Black's total. */
+    int white = non_pawn[WHITE] % 65536;
+    int black = non_pawn[BLACK] + non_pawn[WHITE] / 65536;
+    return 592 * pawns + white + black;
+}
+
+static int adjusted_nnue_score(const struct Position *position, int raw, int optimism)
+{
+    int material = nnue_material(position);
+    long long score = ((long long)raw * (77045 + material)
+                     + (long long)optimism * (7446 + material)) / 88903;
+    /* Round the deduction toward zero before subtracting it. */
+    score -= score * position->halfmove_clock / 256;
+    /* The reference reserves higher magnitudes for tablebase and mate scores. */
+    const int limit = 32000 - 2 * 128 - 1;
+    if (score > limit)
+        return limit;
+    if (score < -limit)
+        return -limit;
+    return (int)score;
+}
+
 /* Test the piece's attack pattern, without considering its own king's safety.
    Both squares must be valid board indices. The target may be occupied by
    either color: a piece also defends a square occupied by a friendly piece. */
@@ -526,12 +568,25 @@ static void read_eval_command(const struct Position *position)
         printf("info string eval material cp %d\n", evaluate(position));
         return;
     }
+    int show_inputs = strcmp(argument, "inputs") == 0;
     int show_accumulators = strcmp(argument, "accumulators") == 0;
-    int show_raw = strcmp(argument, "raw") == 0;
-    if ((!show_accumulators && !show_raw && strcmp(argument, "inputs") != 0)
-        || strtok(NULL, " \t\r") != NULL) {
+    int show_static = strcmp(argument, "static") == 0;
+    if (!show_inputs && !show_accumulators && !show_static && strcmp(argument, "raw") != 0) {
         puts("info string Invalid eval command");
         return;
+    }
+    int optimism = 0;
+    char *number = strtok(NULL, " \t\r");
+    if (number != NULL) {
+        char *end;
+        long n = strtol(number, &end, 10);
+        /* Search's optimism formula always has magnitude below 137. */
+        if (!show_static || end == number || *end != '\0' || n <= -137 || n >= 137
+            || strtok(NULL, " \t\r") != NULL) {
+            puts("info string Invalid eval command");
+            return;
+        }
+        optimism = (int)n;
     }
 
     int white_king = find_king(position, WHITE);
@@ -540,15 +595,23 @@ static void read_eval_command(const struct Position *position)
         puts("info string Cannot map NNUE inputs: expected exactly one king of each color");
         return;
     }
-    if (show_accumulators || show_raw) {
-        int values[2][NNUE_WIDTH];
-        build_nnue_accumulator(position, WHITE, white_king, values[WHITE]);
-        build_nnue_accumulator(position, BLACK, black_king, values[BLACK]);
-        if (show_raw) {
-            int side = position->side_to_move;
-            printf("info string eval raw %d\n", nnue_raw_score(values[side], values[1 - side]));
-            return;
+    if (show_inputs) {
+        for (int square = 0; square < 64; square++) {
+            int piece = position->board[square];
+            if (piece != EMPTY) {
+                printf("info string input %c%c %c white %d black %d\n",
+                       'a' + square % 8, '1' + square / 8, piece_symbols[piece],
+                       nnue_input_index(piece, square, WHITE, white_king),
+                       nnue_input_index(piece, square, BLACK, black_king));
+            }
         }
+        return;
+    }
+
+    int values[2][NNUE_WIDTH];
+    build_nnue_accumulator(position, WHITE, white_king, values[WHITE]);
+    build_nnue_accumulator(position, BLACK, black_king, values[BLACK]);
+    if (show_accumulators) {
         for (int view = WHITE; view <= BLACK; view++) {
             printf("info string accumulator %s", view == WHITE ? "white" : "black");
             for (int column = 0; column < NNUE_WIDTH; column++)
@@ -557,15 +620,11 @@ static void read_eval_command(const struct Position *position)
         }
         return;
     }
-    for (int square = 0; square < 64; square++) {
-        int piece = position->board[square];
-        if (piece != EMPTY) {
-            printf("info string input %c%c %c white %d black %d\n",
-                   'a' + square % 8, '1' + square / 8, piece_symbols[piece],
-                   nnue_input_index(piece, square, WHITE, white_king),
-                   nnue_input_index(piece, square, BLACK, black_king));
-        }
-    }
+    int side = position->side_to_move;
+    int score = nnue_raw_score(values[side], values[1 - side]);
+    if (show_static)
+        score = adjusted_nnue_score(position, score, optimism);
+    printf("info string eval %s %d\n", argument, score);
 }
 
 /* Return 1 for check, 0 for no check, or -1 for a missing or duplicate king.
@@ -1134,13 +1193,6 @@ static void read_see_command(const struct Position *position)
         return;
     }
     printf("info string see cp %d\n", static_exchange(position, move));
-}
-
-static int exchange_price(int piece)
-{
-    /* Reference units. A king is tried last but has no material price. */
-    static const int prices[] = { 0, 208, 781, 825, 1276, 2538, 0 };
-    return prices[piece_type(piece)];
 }
 
 struct ExchangePins {
