@@ -1,4 +1,4 @@
-"""Check each C input index against the row used by the reference NNUE refresh."""
+"""Check NNUE input rows and complete accumulators against the reference refresh."""
 
 from pathlib import Path
 import sys
@@ -14,6 +14,7 @@ def compare(engine):
     from nnue import NNUE, USE_PACKED, NNUEAccumulator, _pack, nnue_accumulator_refresh, nnue_init
     from nnue_weight import FEATURE_TRANSFORMER_WEIGHTS
     from position import PieceToChar, Position
+    from test_nnue import lanes
 
     nnue_init()
     rows = [row for color in FEATURE_TRANSFORMER_WEIGHTS for piece in color for row in piece]
@@ -32,9 +33,9 @@ def compare(engine):
         position = Position(search_worker=False)
         position.set(fen)
         kings = [position.board.index(W_KING), position.board.index(B_KING)]
-        output = run([engine], f"position {command}\neval inputs\n").stdout.splitlines()
+        output = run([engine], f"position {command}\neval inputs\neval accumulators\n").stdout.splitlines()
         occupied = [s for s in range(64) if position.board[s]]
-        assert len(output) == len(occupied), (command, output)
+        assert len(output) == len(occupied) + 2, (command, output)
         for square, line in zip(occupied, output):
             fields = line.split()
             name = "abcdefgh"[square % 8] + str(1 + square // 8)
@@ -54,7 +55,15 @@ def compare(engine):
                     expected = [bias + weight for bias, weight in
                                 zip(NNUE.featureTransformerBiases, rows[index])]
                 assert acc.colors[view] == expected, (fen, name, view, index)
-        print(f"{command}: {len(occupied)} pieces agree from both perspectives")
+        for view, name in [(WHITE, "white"), (BLACK, "black")]:
+            fields = output[len(occupied) + view].split()
+            assert fields[:4] == ["info", "string", "accumulator", name]
+            values = list(map(int, fields[4:]))
+            expected = lanes(position.st.accumulator, view)
+            assert len(values) == len(expected) == 64
+            for column in range(64):
+                assert values[column] == expected[column], (command, name, column, values[column], expected[column])
+        print(f"{command}: {len(occupied)} pieces and all 64 accumulator entries agree in both views")
 
 
 if __name__ == "__main__":

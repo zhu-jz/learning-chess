@@ -1151,7 +1151,7 @@ class UciTests(unittest.TestCase):
         self.send(" \teval \t\r\n")
         self.expect("info string eval material cp 0")
         self.expect_eval(0)
-        for command in ["eval white", "eval extra words", "eval inputs extra"]:
+        for command in ["eval white", "eval extra words", "eval inputs extra", "eval accumulators extra"]:
             self.send(command + "\n")
             self.expect("info string Invalid eval command")
         self.expect_position(SAMPLE_POSITION)
@@ -1168,8 +1168,24 @@ class UciTests(unittest.TestCase):
             self.expect("info string input e8 k white 763 black 323")
             self.expect("readyok")
         for board in [{"e1": "K"}, {"e1": "K", "d1": "K", "e8": "k"}]:
-            self.send("position fen " + fen_with_pieces(board) + "\neval inputs\n")
-            self.expect("info string Cannot map NNUE inputs: expected exactly one king of each color")
+            self.send("position fen " + fen_with_pieces(board) + "\n")
+            for command in ["eval inputs", "eval accumulators"]:
+                self.send(command + "\n")
+                self.expect("info string Cannot map NNUE inputs: expected exactly one king of each color")
+        self.send("quit\n")
+        self.expect_exit()
+
+    def test_nnue_accumulators_before_and_after_a3(self):
+        for moves, first_white, first_black in [("", -694, -694), (" moves a2a3", -692, -696),
+                                                ("", -694, -694)]:
+            self.send(f"position startpos{moves}\neval accumulators\n")
+            for view, first in [("white", first_white), ("black", first_black)]:
+                fields = self.output.get(timeout=TIMEOUT).split()
+                self.assertEqual(fields[:4], ["info", "string", "accumulator", view])
+                values = list(map(int, fields[4:]))
+                self.assertEqual(len(values), 64)
+                self.assertEqual(values[0], first)
+        self.expect_position(START_POSITION)
         self.send("quit\n")
         self.expect_exit()
 

@@ -2969,6 +2969,48 @@ material score at this lesson.
 .\.venv\Scripts\python.exe -B tests\compare_nnue_inputs.py build\learning-chess.exe
 ```
 
+## Lesson 59 — Add the weights for every piece
+
+Lesson 58 gave each piece a row number. Now we can read the 64 weights
+in that row. An accumulator is an array of 64 running sums, one per
+column. To build White's view, copy the 64 starting values (the biases)
+into the array. Walk over the board. For each occupied square, find its
+row from White's perspective and add each weight to the corresponding
+sum. Repeat for Black using the same table and Black's row numbers.
+
+Follow column zero after `a2a3`. In the starting position the two views
+are symmetric, so both sums start this example at −694. Only one piece
+changes squares. We can check the new sums by hand.
+
+| View | Old pawn contribution | New pawn contribution | Column zero after a3 |
+| --- | --- | --- | --- |
+| White | Row 15 gives 12 | Row 23 gives 14 | −694 − 12 + 14 = **−692** |
+| Black | Row 439 gives −1 | Row 431 gives −3 | −694 − (−1) + (−3) = **−696** |
+
+`build_nnue_accumulator` computes those same sums from the whole board
+each time. Its signed integer sums can be negative. A later lesson will
+use the two arrays to calculate a score. Search still uses material here.
+
+Try these commands in the engine. Each `eval accumulators` prints the 64
+sums for White followed by the 64 sums for Black, in column order.
+
+```text
+position startpos
+eval accumulators
+position startpos moves a2a3
+eval accumulators
+```
+
+The input weights and biases live in `nnue_weights.h` so a normal C build
+includes the network data. To reproduce the header from the bundled
+MiniFish snapshot, run `python -B tools/export_nnue_weights.py`.
+The comparison from lesson 58 now checks all 128 sums in each position
+against the reference accumulator as well as checking the selected rows.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_nnue_inputs.py build\learning-chess.exe
+```
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

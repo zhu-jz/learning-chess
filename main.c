@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "nnue_weights.h"
+
 enum Piece {
     EMPTY,
     WHITE_PAWN, WHITE_KNIGHT, WHITE_BISHOP, WHITE_ROOK, WHITE_QUEEN, WHITE_KING,
@@ -379,6 +381,24 @@ static int nnue_input_index(int piece, int square, int perspective, int king_squ
     return group * 64 + rank * 8 + file;
 }
 
+/* Each column starts with its bias. Every piece contributes one weight
+   to that column, using the row selected for this player's view. */
+static void build_nnue_accumulator(const struct Position *position, int perspective,
+                                   int king_square, int values[NNUE_WIDTH])
+{
+    for (int column = 0; column < NNUE_WIDTH; column++)
+        values[column] = nnue_biases[column];
+
+    for (int square = 0; square < 64; square++) {
+        int piece = position->board[square];
+        if (piece == EMPTY)
+            continue;
+        int row = nnue_input_index(piece, square, perspective, king_square);
+        for (int column = 0; column < NNUE_WIDTH; column++)
+            values[column] += nnue_input_weights[row][column];
+    }
+}
+
 /* Test the piece's attack pattern, without considering its own king's safety.
    Both squares must be valid board indices. The target may be occupied by
    either color: a piece also defends a square occupied by a friendly piece. */
@@ -481,7 +501,8 @@ static void read_eval_command(const struct Position *position)
         printf("info string eval material cp %d\n", evaluate(position));
         return;
     }
-    if (strcmp(argument, "inputs") != 0 || strtok(NULL, " \t\r") != NULL) {
+    int show_accumulators = strcmp(argument, "accumulators") == 0;
+    if ((!show_accumulators && strcmp(argument, "inputs") != 0) || strtok(NULL, " \t\r") != NULL) {
         puts("info string Invalid eval command");
         return;
     }
@@ -490,6 +511,18 @@ static void read_eval_command(const struct Position *position)
     int black_king = find_king(position, BLACK);
     if (white_king == -1 || black_king == -1) {
         puts("info string Cannot map NNUE inputs: expected exactly one king of each color");
+        return;
+    }
+    if (show_accumulators) {
+        int values[2][NNUE_WIDTH];
+        build_nnue_accumulator(position, WHITE, white_king, values[WHITE]);
+        build_nnue_accumulator(position, BLACK, black_king, values[BLACK]);
+        for (int view = WHITE; view <= BLACK; view++) {
+            printf("info string accumulator %s", view == WHITE ? "white" : "black");
+            for (int column = 0; column < NNUE_WIDTH; column++)
+                printf(" %d", values[view][column]);
+            putchar('\n');
+        }
         return;
     }
     for (int square = 0; square < 64; square++) {
