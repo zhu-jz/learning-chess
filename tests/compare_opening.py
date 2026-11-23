@@ -131,16 +131,17 @@ def check_opening_child(engine, ours, theirs):
     assert static.stdout.splitlines() == ["info string eval static -182", "info string eval static -202"]
     print("After e4, Black enters quiescence and stands pat at the saved -182.")
     print("Evaluating the same board with Black's new optimism of -54 gives -202.")
-    # Show where the current C engine goes next as later lessons change it.
     c_lines = ours.stderr.splitlines()
     depth_two = c_lines.index("root-estimate 2 121 54")
     e4 = c_lines.index("play 36 ply 0 e2e4")
     assert "cached-move e2e4 nodes 35" in c_lines[depth_two:e4]
-    assert "cached-static -182 optimism -54 nodes 36" in c_lines[e4 + 1:]
-    assert "cached-move none nodes 36" in c_lines[e4 + 1:]
-    print("Both tables have the saved evaluation -182 and no reply after e4 at node 36.")
-    print("C:", next(line for line in c_lines if line.startswith("play 37 ")))
-    print("Reference:", next(line for line in ref_lines if line.startswith("play 37 ")))
+    retry = c_lines.index("play 37 ply 0 e2e4")
+    child = c_lines[e4 + 1:retry]
+    assert "pv-reduction ply 1 depth 1 to 0 nodes 36" in child
+    assert "cached-static -182 optimism -54 nodes 36" in child
+    assert "cached-move none nodes 36" in child
+    assert "root-window 2 102 140 182 nodes 36" in child
+    print("Both searches return +182 at node 36 and retry e2e4 at node 37.")
 
 
 if __name__ == "__main__":

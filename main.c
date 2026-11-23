@@ -1909,17 +1909,30 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         }
     }
 
+    int in_check = is_in_check(position, position->side_to_move);
+    int narrow_horizon = depth == 0 && beta == alpha + 1;
+    /* At the root we already have a candidate. Below it, an unchecked PV
+       node without a preferred move searches one ply less. At depth one
+       this enters quiescence on the same board without counting a move. */
+    if (depth > 0 && ply > 0 && node_type == PV_NODE && !in_check
+        && preferred == NULL && stats->table != NULL
+        && find_saved_move(stats->table, position) == NULL) {
+        depth--;
+#ifdef TRACE_SEARCH_MOVES
+        fprintf(stderr, "pv-reduction ply %d depth %d to %d nodes %llu\n",
+                ply, depth + 1, depth, stats->nodes);
+#endif
+    }
     struct QuiescenceTable *table = NULL;
     if (depth == 0 && history != NULL)
         table = stats->table;
-    /* A scout needs only a bound. A wider search builds its own line. */
-    if (table != NULL && beta == alpha + 1
+    /* A reduced PV visit still builds its line, even in a narrow window. */
+    if (table != NULL && narrow_horizon
         && quiescence_cutoff(table, position, ply, history, alpha, beta, &result->score)) {
         free(moves);
         return 1;
     }
     result->score = -INFINITE_SCORE;
-    int in_check = is_in_check(position, position->side_to_move);
     int static_eval = 0;
     /* A full-depth visit can leave an evaluation for a later horizon visit. */
     if (!in_check)

@@ -1,6 +1,8 @@
 /* Include the engine in this test program so we can start directly at the
    quiescence horizon or recursion limit. Material leaves give these fixtures
-   controlled scores. The UCI tests exercise the normal NNUE search.
+   controlled scores. A NULL search table lets older fixtures exercise
+   fixed-depth recursion without table-based reductions. The UCI tests
+   exercise the normal NNUE search with the table enabled.
    Earlier checks pass NULL for move hints to isolate their original mechanism;
    the ordering checks below use real tables, as every UCI search does. */
 #define main uci_main
@@ -533,6 +535,49 @@ static void test_saved_static_eval(void)
     assert(find_saved_move(&table, &position) == NULL);
     assert(search_static_eval(&position, 0, &stats) == -400);
     assert(table.eval_count == count + 1);
+}
+
+static void test_pv_depth_reduction(void)
+{
+    /* This quiet position has no quiescence moves. A depth-one PV visit
+       without a saved move stands pat before playing a single reply. */
+    struct Position position;
+    set_start_position(&position);
+    assert(play_uci_move(&position, "e2e4"));
+    static struct QuiescenceTable table;
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    struct SearchResult result;
+    assert(negamax(&position, 1, 1, PV_NODE, -100, 100,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 0 && result.pv_length == 0 && result.score == 0);
+    assert(stats.deepest_pv_ply == 1);
+
+    /* Reducing two plies leaves one. The PV child arrives at the horizon. */
+    assert(negamax(&position, 2, 1, PV_NODE, -100, 100,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes > 0 && result.pv_length == 1 && stats.deepest_pv_ply == 1);
+    assert(find_saved_move(&table, &position) != NULL);
+    stats.nodes = 0;
+    assert(negamax(&position, 1, 1, PV_NODE, -100, 100,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes > 0 && result.pv_length == 1);
+
+    /* A scout also searches a reply, even with an empty move table. */
+    table.move_count = table.next_move = 0;
+    stats.nodes = 0;
+    assert(negamax(&position, 1, 1, SCOUT_NODE, -1, 0,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes > 0 && result.pv_length > 0);
+
+    /* In check, Black keeps both plies. After Kh8-g8 the White PV node
+       still has positive depth, so its arrival counts for selective depth. */
+    position = position_from_fen("7k/2p5/5K2/8/8/8/8/7R", "b", "-");
+    assert(find_saved_move(&table, &position) == NULL);
+    assert(negamax(&position, 2, 1, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    expect_move(result, "h8g8");
+    assert(stats.deepest_pv_ply == 2);
 }
 
 static void test_promotion_averages(void)
@@ -1675,6 +1720,7 @@ int main(void)
     test_promotion_averages();
     test_quiescence_bounds();
     test_saved_static_eval();
+    test_pv_depth_reduction();
     test_mate_distance_pruning();
     test_capture_ordering();
     test_deferred_captures();

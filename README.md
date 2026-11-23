@@ -3314,6 +3314,38 @@ It checks both C lookups and the reference entry after e2e4.
 .\.venv\Scripts\python.exe -B tests\compare_opening.py build\trace-moves.exe
 ```
 
+## Lesson 67 — Reduce a PV node by one ply when it has no preferred move
+
+After White plays e2e4 at node 36, Black has one ply left on the
+principal variation (PV). Black is outside check and the table has no
+reply saved. C now follows the reference here and subtracts one from
+the remaining depth. At zero it enters quiescence on the same board.
+The node counter advances only when search plays a move.
+
+Black stands pat at the saved −182 and plays no capture. White therefore
+gets +182, above the window of 102 to 140. The first attempt ends at node
+36. Both engines widen the window to 102 to 201 and play e2e4 again at
+node 37. Rebuild the trace executable as in lesson 51 to check this sequence.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_opening.py build\trace-moves.exe
+```
+
+With two plies remaining, the same rule leaves one ply of ordinary
+search. A saved move, a check evasion, or a scout search keeps its
+full depth. The root already has a candidate move. Selective depth
+records arrival at the PV node before the reduction.
+
+| Starting position at depth two | C | Reference |
+| --- | --- | --- |
+| UCI score and PV | +87 cp, e2e4 | +87 cp, e2e4 |
+| Cumulative nodes | 84 | 56 |
+
+At node 38 both play d2d4. C retries at root depth two, so its scout
+search plays Black's a7a5 at node 39. The reference retries at root
+depth one after exceeding beta. Its node 39 is White's next candidate,
+e2e3. This retry depth is the next difference to study.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
