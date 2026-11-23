@@ -3346,6 +3346,40 @@ search plays Black's a7a5 at node 39. The reference retries at root
 depth one after exceeding beta. Its node 39 is White's next candidate,
 e2e3. This retry depth is the next difference to study.
 
+## Lesson 68 — Shorten the root retry after a fail-high
+
+When a root move scores at least beta, the search has enough evidence to
+stop the attempt. We widen the window and try again. The reference also
+shortens this retry by one ply. A second consecutive fail-high takes off
+another ply, down to a minimum of one. If the score falls at or below
+alpha, the next attempt returns to the full depth of the iteration.
+
+The C loop keeps two integers for this. `depth` is the iteration that UCI
+will report. `attempt_depth` is how many plies to give the next root search.
+Only the latter changes between retries. Nodes accumulate across attempts,
+and the selective depth reached on the first attempt still counts.
+
+In the opening, the depth-one iteration has already used 35 nodes. The
+first attempt at depth two plays e2e4. It returns +182 in internal units,
+above beta. The retry starts with e2e4 again and searches all 20 moves
+with a single ply at the root.
+
+| Attempt depth | Window | Returned score | Nodes played | Cumulative nodes |
+| ---: | --- | ---: | ---: | ---: |
+| 2 | 102 to 140 | 182 | 1 | 36 |
+| 1 | 102 to 201 | 182 | 20 | 56 |
+
+Both engines report `depth 2 seldepth 2 score cp 87 nodes 56 pv e2e4`.
+To check every played move and its returned score through both opening
+iterations, rebuild the trace executable as in lesson 51 and run
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_opening.py build\trace-moves.exe
+```
+
+At depth three both engines start with e2e4 at node 57. The next move
+differs. C tries a7a5 at node 58 and the reference tries a7a6.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

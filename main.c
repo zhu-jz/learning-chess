@@ -2310,21 +2310,27 @@ static int search_iteration(const struct Position *position, int depth,
     /* Nodes include earlier depths; selective depth includes all retries
        at this depth. Neither counter is reset inside the retry loop. */
     stats->deepest_pv_ply = 0;
+    int attempt_depth = depth;
     for (;;) {
         struct SearchResult attempt;
-        if (!negamax(position, depth, 0, PV_NODE, alpha, beta, -1, preferred, history, hints, stats, &attempt))
+        if (!negamax(position, attempt_depth, 0, PV_NODE, alpha, beta, -1, preferred, history, hints, stats, &attempt))
             return 0;
 #ifdef TRACE_SEARCH_MOVES
         fprintf(stderr, "root-window %d %d %d %d nodes %llu\n",
-                depth, alpha, beta, attempt.score, stats->nodes);
+                attempt_depth, alpha, beta, attempt.score, stats->nodes);
 #endif
         if (attempt.score <= alpha) {
+            attempt_depth = depth;
             /* The score is an upper bound. Keep the old midpoint as beta. */
             beta = (alpha + beta) / 2;
             alpha = attempt.score - margin;
             if (alpha < -INFINITE_SCORE)
                 alpha = -INFINITE_SCORE;
         } else if (attempt.score >= beta) {
+            /* Each consecutive fail-high shortens the retry by one ply.
+               Keep at least one ply so the root still selects a move. */
+            if (attempt_depth > 1)
+                attempt_depth--;
             /* The score is a lower bound. Leave room above it. */
             if (attempt.pv_length > 0) {
                 preferred_move = attempt.pv[0];

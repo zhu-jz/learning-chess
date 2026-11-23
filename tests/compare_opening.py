@@ -37,6 +37,14 @@ def read_attempts(trace):
     return attempts
 
 
+def check_attempts(ours, theirs):
+    assert len(ours) == len(theirs)
+    for c_attempt, ref_attempt in zip(ours, theirs):
+        assert c_attempt[:3] == ref_attempt[:3]
+        # Dictionary equality alone would allow moves in a different order.
+        assert list(c_attempt[3].items()) == list(ref_attempt[3].items())
+
+
 def check_report(output, score, nodes, move, depth=1):
     reports = [line.split() for line in output.splitlines() if line.startswith(f"info depth {depth} ")]
     if len(reports) != 1:
@@ -81,10 +89,7 @@ def compare(engine):
 
     expected = [(-19, 19, 28, 4), (-19, 47, 90, 2), (-19, 115, 150, 9), (-19, 183, 182, 20)]
     assert [(a, b, r, len(scores)) for a, b, r, scores in ref_attempts] == expected
-    assert len(c_attempts) == len(ref_attempts), "Expected four C attempts. Use the trace build."
-    for ours_attempt, ref_attempt in zip(c_attempts, ref_attempts):
-        assert ours_attempt[:3] == ref_attempt[:3]
-        assert list(ours_attempt[3].items()) == list(ref_attempt[3].items())
+    check_attempts(c_attempts, ref_attempts)
     first = ref_attempts[0][3]
     assert list(first.items()) == [("a2a3", -67), ("b2b3", -42), ("c2c3", -49), ("d2d3", 28)]
     for attempt, move in zip(ref_attempts, ["d2d3", "e2e3", "d2d4", "e2e4"]):
@@ -96,7 +101,7 @@ def compare(engine):
     check_report(theirs.stdout, 87, 35, "e2e4")
 
     ours = run([engine], position + "go depth 2\n")
-    theirs = run([sys.executable, "-B", trace, "--averages", "--moves", "--opening-child"],
+    theirs = run([sys.executable, "-B", trace, "--averages", "--moves", "--opening-child", "--root-scores"],
                  position + "bench 1 1 2 current depth\n")
     averages, estimate, window = depth_two_start(ours.stderr)
     assert (averages, estimate, window) == depth_two_start(theirs.stderr)
@@ -104,13 +109,20 @@ def compare(engine):
     assert estimate == (121, 54) and window == (102, 140)
     print("All 20 root averages match. Depth two starts at 102..140 with optimism 54.")
     check_opening_child(engine, ours, theirs)
+    ref_attempts = read_attempts(theirs.stderr)
+    assert len(ref_attempts) == 6
+    check_attempts(read_attempts(ours.stderr), ref_attempts)
+    assert "root-window 1 102 201 182 nodes 56" in ours.stderr.splitlines()
+    check_report(ours.stdout, 87, 56, "e2e4", depth=2)
+    print("Both searches finish depth two at 56 nodes with the same move order and scores.")
 
 
 def check_opening_child(engine, ours, theirs):
     # A table hit can supply an evaluation even when it has no move.
     # Both the positive-depth search and quiescence probe that same entry.
     entry = "child-table move 0 eval -182 value -182 bound 1"
-    ref_lines = [line for line in theirs.stderr.splitlines() if not line.startswith("root-estimate ")]
+    ref_lines = [line for line in theirs.stderr.splitlines()
+                 if not line.startswith(("root-estimate ", "root-score "))]
     start = ref_lines.index("play 36 ply 0 e2e4")
     expected = [
         "play 36 ply 0 e2e4",
