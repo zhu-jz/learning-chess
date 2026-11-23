@@ -133,7 +133,9 @@ def check_opening_child(engine, ours, theirs):
     print("Evaluating the same board with Black's new optimism of -54 gives -202.")
     # Show where the current C engine goes next as later lessons change it.
     c_lines = ours.stderr.splitlines()
-    assert "play 36 ply 0 e2e4" in c_lines
+    e4 = c_lines.index("play 36 ply 0 e2e4")
+    assert "cached-static -182 optimism -54 nodes 36" in c_lines[e4 + 1:]
+    print("C retrieves -182 at node 36 with Black's optimism at -54.")
     print("C:", next(line for line in c_lines if line.startswith("play 37 ")))
     print("Reference:", next(line for line in ref_lines if line.startswith("play 37 ")))
 

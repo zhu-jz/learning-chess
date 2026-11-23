@@ -3234,6 +3234,45 @@ node 37 so that we can see it change as we implement these rules in C.
 .\.venv\Scripts\python.exe -B tests\compare_opening.py build\trace-moves.exe
 ```
 
+## Lesson 65 — Remember the static evaluation
+
+Imagine White has a rook on b1, Black has a queen on g1, and White can
+play Rxg1. Using the material values in our focused C test, White starts
+at −400. Searching the capture gives +500. Both numbers belong to the
+same starting position. We save the first as its static evaluation and
+the second as a bound on the result of searching its moves.
+
+The C table now has 64 slots for static evaluations alongside its slots
+for search bounds. At an unchecked position, search looks for an entry
+with the same pieces, side to move, castling rights, effective en passant
+square, and halfmove clock. The clock matters because it affects the
+NNUE score. On a miss, search evaluates the position with the current
+optimism and saves the result. Once the slots are full, the oldest entry
+is replaced. At the quiescence horizon, this score supplies stand pat.
+
+Static evaluations survive an optimism change within a single `go`.
+After e2e4, depth one saves −182 for Black. At depth two, Black's optimism
+is −54, which would give −202 on a fresh evaluation. The trace build
+shows which score the C search actually retrieves.
+
+```text
+play 36 ply 0 e2e4
+seldepth-rise 1 nodes 36
+cached-static -182 optimism -54 nodes 36
+play 37 ply 1 a7a5
+```
+
+Rebuild the trace executable as in lesson 51, then run the comparison.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_opening.py build\trace-moves.exe
+```
+
+Both engines now read −182 at node 36. C still has one ply to search and
+plays a7a5. The reference reduces that ply to zero and uses the score in
+quiescence. At depth two C reports +48 cp at 169 nodes and the reference
+reports +87 cp at 56.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

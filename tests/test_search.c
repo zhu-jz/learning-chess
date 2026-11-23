@@ -491,6 +491,31 @@ static void test_quiescence_bounds(void)
     expect_queen_check_nodes(&checked, 2, &history, &table, -901, -900, 1);
 }
 
+static void test_saved_static_eval(void)
+{
+    /* Before Rxg1, White is down a queen for a rook. After the capture,
+       White is a rook ahead. The table must be able to return both scores. */
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
+    static struct QuiescenceTable table;
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &position);
+    struct SearchResult result;
+    assert(negamax(&position, 0, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   -1, NULL, &history, NULL, &stats, &result));
+    expect_move(result, "b1g1");
+    int bound;
+    assert(quiescence_cutoff(&table, &position, 0, &history, 500, 501, &bound));
+    assert(result.score == 500 && bound == 500);
+    int count = table.eval_count;
+    assert(search_static_eval(&position, 0, &stats) == -400);
+    assert(table.eval_count == count);
+    position.halfmove_clock++;
+    assert(search_static_eval(&position, 0, &stats) == -400);
+    assert(table.eval_count == count + 1);
+}
+
 static void test_promotion_averages(void)
 {
     struct Position position = position_from_fen("7k/4P3/8/8/8/8/8/7K", "w", "-");
@@ -1630,6 +1655,7 @@ int main(void)
     test_aspiration_windows();
     test_promotion_averages();
     test_quiescence_bounds();
+    test_saved_static_eval();
     test_mate_distance_pruning();
     test_capture_ordering();
     test_deferred_captures();

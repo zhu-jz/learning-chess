@@ -1278,7 +1278,7 @@ class UciTests(unittest.TestCase):
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\ngo depth 3\n")
         self.expect("info depth 1 seldepth 1 score cp 210 nodes 39 pv d1f1", timeout=60)
         self.expect("info depth 2 seldepth 2 score cp 211 nodes 158 pv d1f1 h8g7", timeout=60)
-        self.expect("info depth 3 seldepth 3 score cp 223 nodes 578 pv d1f1 d5a5 a1b2", timeout=60)
+        self.expect("info depth 3 seldepth 3 score cp 222 nodes 539 pv d1f1 d5a5 a1b2", timeout=60)
         self.expect("bestmove d1f1")
         self.send("position fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1\ngo depth 3\n")
         self.expect("info depth 1 seldepth 1 score cp -961 nodes 2 pv h8h7", timeout=60)
@@ -1347,7 +1347,7 @@ class UciTests(unittest.TestCase):
         # Populate different killer and history hints in a tactical search,
         # then return to startpos. Every iteration must match the fresh search.
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
-        self.expect_search(3, "cp", 223, "d1f1", nodes=578)
+        self.expect_search(3, "cp", 222, "d1f1", nodes=539)
         self.send("position startpos\ngo depth 4\n")
         self.assertEqual([self.read_search_info(depth) for depth in range(1, 5)], first)
         self.expect("bestmove e2e4")
@@ -1360,7 +1360,8 @@ class UciTests(unittest.TestCase):
         self.expect_exit()
 
     def test_principal_variations_can_be_played(self):
-        # The root move traces give the optimism used for each of the three depths.
+        # Each tuple gives the root-side optimism used to evaluate the reported leaf.
+        # A later iteration can reuse an evaluation from an earlier iteration.
         positions = [
             ("startpos", (0, 54, 48)),
             ("fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", (0, 44, 51)),
@@ -1368,7 +1369,7 @@ class UciTests(unittest.TestCase):
             ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1", (0, 121, 118)),
             ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1", (0, 121, 118)),
             ("fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1", (0, 113, 123)),
-            ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", (0, -127, -127)),
+            ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", (0, 0, -127)),
             ("fen 7k/8/5KQ1/8/8/8/8/8 w - - 0 1", (0, 136, 136)),
             ("fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1", (0, -124, -136)),
             ("fen k7/1Q6/2K5/8/8/8/8/8 b - - 0 1", (0, 0, 0)),
@@ -1425,11 +1426,11 @@ class UciTests(unittest.TestCase):
         # not match the fixed material leaves used in lessons 14 through 16.
         fixtures = [
             ("startpos moves e2e4 e7e5 g1f3 b8c6 f1b5 a7a6",
-             "cp", 104, "b5c6"),
+             "cp", 103, "b5c6"),
             ("fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
              "cp", 34, "e2a6"),
             ("fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1",
-             "cp", 223, "d1f1"),
+             "cp", 222, "d1f1"),
             ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1",
              "cp", 890, "e7e8q"),
             ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1",
@@ -1455,10 +1456,10 @@ class UciTests(unittest.TestCase):
             # Quiescence sees the recapture and White prefers the pawn advance.
             ("7k/8/4p3/3p4/2P5/8/8/K7 w - - 0 1", -40, "c4c5"),
             # Reflect the board and exchange colors.
-            ("7k/8/2p5/1p1p4/2P5/8/8/K7 w - - 0 1", -135, "c4b5"),
-            ("k7/8/8/2p5/1P1P4/2P5/8/7K b - - 0 1", -135, "c5b4"),
+            ("7k/8/2p5/1p1p4/2P5/8/8/K7 w - - 0 1", -131, "c4b5"),
+            ("k7/8/8/2p5/1P1P4/2P5/8/7K b - - 0 1", -131, "c5b4"),
             # White chooses en passant even though Black can recapture.
-            ("7k/2p5/8/3pP3/8/8/8/K7 w - d6 0 1", -26, "e5d6"),
+            ("7k/2p5/8/3pP3/8/8/8/K7 w - d6 0 1", -25, "e5d6"),
         ]
         for fen, score, bestmove in fixtures:
             with self.subTest(fen=fen):
@@ -1474,7 +1475,7 @@ class UciTests(unittest.TestCase):
         # Bxc6 no longer appears to win a whole knight at depth one.
         self.send("position startpos moves e2e4 e7e5 g1f3 b8c6 f1b5 a7a6\n")
         self.expect_search(1, "cp", 91, "b5c6", nodes=57)
-        self.expect_search(2, "cp", 103, "b5c6", nodes=243)
+        self.expect_search(2, "cp", 91, "b5c6", nodes=252)
         self.send("position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\n")
         self.expect_search(3, "cp", 34, "e2a6", nodes=11204)
         self.send("quit\n")
@@ -1616,8 +1617,8 @@ class UciTests(unittest.TestCase):
         for fen, score, bestmove in [
                 ("7k/8/8/8/8/2n5/8/KN6 w - - 99 1", 25, "b1c3"),
                 ("kn6/8/2N5/8/8/8/8/7K b - - 99 1", 25, "b8c6"),
-                ("7k/4P3/8/8/8/8/8/7K w - - 99 1", 796, "e7e8q"),
-                ("7k/8/8/8/8/8/4p3/7K b - - 99 1", 796, "e2e1q")]:
+                ("7k/4P3/8/8/8/8/8/7K w - - 99 1", 789, "e7e8q"),
+                ("7k/8/8/8/8/8/4p3/7K b - - 99 1", 789, "e2e1q")]:
             self.send("position fen " + fen + "\n")
             self.expect_search(2, "cp", score, bestmove)
         self.send("quit\n")

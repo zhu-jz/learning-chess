@@ -78,10 +78,18 @@ struct QuiescenceEntry {
     struct Position parents[MAX_SEARCH_PLY];
 };
 
+struct StaticEvalEntry {
+    struct Position position;
+    int score;                /* Evaluation before searching any moves. */
+};
+
 struct QuiescenceTable {
     struct QuiescenceEntry entries[QUIESCENCE_SLOTS];
     int count;
     int next;
+    struct StaticEvalEntry evals[QUIESCENCE_SLOTS];
+    int eval_count;
+    int next_eval;
 };
 
 struct SearchStats {
@@ -1757,6 +1765,36 @@ static void save_quiescence_bound(struct QuiescenceTable *table, const struct Po
 
 enum { SCOUT_NODE, PV_NODE };
 
+static int search_static_eval(const struct Position *position, int optimism,
+                              struct SearchStats *stats)
+{
+    struct QuiescenceTable *table = stats->table;
+    if (table == NULL)
+        return search_leaf_score(position, optimism);
+
+    for (int i = 0; i < table->eval_count; i++) {
+        const struct StaticEvalEntry *entry = &table->evals[i];
+        /* The evaluator uses the halfmove clock. The route here and the
+           current optimism do not change which saved evaluation we read. */
+        if (entry->position.halfmove_clock == position->halfmove_clock
+            && same_repetition_position(&entry->position, position)) {
+#ifdef TRACE_SEARCH_MOVES
+            fprintf(stderr, "cached-static %d optimism %d nodes %llu\n",
+                    entry->score, optimism, stats->nodes);
+#endif
+            return entry->score;
+        }
+    }
+
+    int score = search_leaf_score(position, optimism);
+    table->evals[table->next_eval].position = *position;
+    table->evals[table->next_eval].score = score;
+    table->next_eval = (table->next_eval + 1) % QUIESCENCE_SLOTS;
+    if (table->eval_count < QUIESCENCE_SLOTS)
+        table->eval_count++;
+    return score;
+}
+
 /* Scores belong to the side to move. Alpha is the threshold to improve;
    beta is the threshold where the caller can reject this branch.
    At depth zero, the same recursion becomes a quiescence search. */
@@ -1841,10 +1879,14 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
     result->score = -INFINITE_SCORE;
     int in_check = is_in_check(position, position->side_to_move);
+    int static_eval = 0;
+    /* A full-depth visit can leave an evaluation for a later horizon visit. */
+    if (!in_check)
+        static_eval = search_static_eval(position, optimism, stats);
     if (depth == 0 && !in_check) {
         /* Stand pat: use static evaluation as our baseline while considering captures
            and promotions. This is a search assumption, not a legal pass. */
-        result->score = search_leaf_score(position, optimism);
+        result->score = static_eval;
         if (result->score >= beta) {
             free(moves);
             return 1;
@@ -2272,6 +2314,8 @@ static void read_go_command(const struct Position *position, const struct Positi
     static struct QuiescenceTable table;
     table.count = 0;
     table.next = 0;
+    table.eval_count = 0;
+    table.next_eval = 0;
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct SearchResult result;
