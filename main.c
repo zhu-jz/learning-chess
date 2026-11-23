@@ -47,6 +47,7 @@ enum { MAX_MOVES = 64 * 64 * 4 };
 
 /* Static NNUE scores stop at 31743. Leave room above them for mate distances. */
 enum { MATE_SCORE = 32000, INFINITE_SCORE = 32001, MAX_SEARCH_DEPTH = 4 };
+enum { TABLEBASE_LOSS = -MATE_SCORE + 2 * 128 }; /* Reference score boundary. */
 /* Quiescence can follow checks beyond the requested depth. Bound recursion
    even when a long sequence does not repeat a position. */
 enum { MAX_SEARCH_PLY = 64 };
@@ -105,6 +106,7 @@ struct SearchStats {
     int deepest_pv_ply;       /* Deepest positive-depth PV node this iteration. */
     struct QuiescenceTable *table;
     int root_optimism;        /* Opposite sides use opposite signs. */
+    int static_eval_at_ply[MAX_SEARCH_PLY]; /* Evaluations on the current path. */
     int root_average[64][64][WHITE_QUEEN + 1]; /* From, to, promotion type (EMPTY for none). */
 };
 
@@ -476,7 +478,7 @@ static int adjusted_nnue_score(const struct Position *position, int raw, int opt
     /* Round the deduction toward zero before subtracting it. */
     score -= score * position->halfmove_clock / 256;
     /* The reference reserves higher magnitudes for tablebase and mate scores. */
-    const int limit = MATE_SCORE - 2 * 128 - 1;
+    const int limit = -TABLEBASE_LOSS - 1;
     if (score > limit)
         return limit;
     if (score < -limit)
@@ -1465,6 +1467,51 @@ static int is_quiet_move(const struct Position *position, struct Move move)
         && move.en_passant_capture_square == -1 && move.promotion == EMPTY;
 }
 
+static int has_non_pawn_material(const struct Position *position)
+{
+    for (int square = 0; square < 64; square++) {
+        int piece = position->board[square];
+        int type = piece_type(piece);
+        if (piece_color(piece) == position->side_to_move && type >= WHITE_KNIGHT && type <= WHITE_QUEEN)
+            return 1;
+    }
+    return 0;
+}
+
+/* The picker offers preferred moves, killers and the countermove before
+   ordinary quiets. Locate that boundary before a child changes the hints. */
+static int first_ordinary_quiet(const struct Position *position, const struct Move moves[], int count,
+                                const struct Move *preferred, const struct MoveHints *hints,
+                                int ply, const struct Move *countermove)
+{
+    for (int i = 0; i < count; i++) {
+        if (!is_quiet_move(position, moves[i]))
+            continue;
+        if (preferred != NULL && same_move(moves[i], *preferred))
+            continue;
+        if (countermove != NULL && same_move(moves[i], *countermove))
+            continue;
+        if (hints != NULL && (same_move(moves[i], hints->killers[ply][0])
+                              || same_move(moves[i], hints->killers[ply][1])))
+            continue;
+        return i;
+    }
+    return count;
+}
+
+/* Keep every move through the current candidate. Later hints and deferred
+   captures or promotions still get their turn in the original order. */
+static int skip_later_quiets(const struct Position *position, struct Move moves[], int count,
+                             int current, int ordinary_start)
+{
+    int keep = current + 1;
+    for (int i = keep; i < count; i++) {
+        if (i < ordinary_start || !is_quiet_move(position, moves[i]))
+            moves[keep++] = moves[i];
+    }
+    return keep;
+}
+
 /* Insert each early move just before the deferred captures seen so far.
    Both groups keep their order, and no move is removed from the list. */
 static void defer_losing_captures(const struct Position *position, struct Move moves[], int count,
@@ -1933,10 +1980,14 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         return 1;
     }
     result->score = -INFINITE_SCORE;
-    int static_eval = 0;
+    /* A missing earlier turn ranks above every evaluation. When in check,
+       carry the last evaluation for this side forward, as the reference does. */
+    int earlier_eval = ply >= 2 ? stats->static_eval_at_ply[ply - 2] : INFINITE_SCORE;
+    int static_eval = earlier_eval;
     /* A full-depth visit can leave an evaluation for a later horizon visit. */
     if (!in_check)
         static_eval = search_static_eval(position, optimism, stats);
+    stats->static_eval_at_ply[ply] = static_eval;
     if (depth == 0 && !in_check) {
         /* Stand pat: use static evaluation as our baseline while considering captures
            and promotions. This is a search assumption, not a legal pass. */
@@ -1986,6 +2037,14 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         }
     }
     search_move_first(moves, count, preferred);
+    int move_limit = 0;
+    int ordinary_start = count;
+    if (depth > 0 && ply > 0 && !in_check && has_non_pawn_material(position)) {
+        move_limit = 3 + depth * depth;
+        if (static_eval <= earlier_eval)
+            move_limit /= 2;
+        ordinary_start = first_ordinary_quiet(position, moves, count, preferred, hints, ply, countermove);
+    }
     int starting_alpha = alpha;
     /* Like the reference, learn from alternatives among the first 32 moves
        tried. An improving move is never added to the list of failures. */
@@ -1996,6 +2055,15 @@ static int negamax(const struct Position *position, int depth, int ply, int node
            Otherwise quiescence searches only captures and promotions. */
         if (depth == 0 && !in_check && is_quiet_move(position, moves[i]))
             continue;
+        if (move_limit && i + 1 >= move_limit && result->score > TABLEBASE_LOSS) {
+            int keep = skip_later_quiets(position, moves, count, i, ordinary_start);
+#ifdef TRACE_SEARCH_MOVES
+            fprintf(stderr, "quiet-limit ply %d depth %d candidate %d skipped %d nodes %llu\n",
+                    ply, depth, i + 1, count - keep, stats->nodes);
+#endif
+            count = keep;
+            move_limit = 0;
+        }
         struct Position child = *position;
         struct SearchResult reply;
         int child_depth = depth;

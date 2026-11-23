@@ -3457,6 +3457,44 @@ between picking a candidate and playing it.
 .\.venv\Scripts\python.exe -B tests\compare_opening.py build\trace-moves.exe
 ```
 
+## Lesson 71 — When to stop trying quiet moves
+
+After `1. e4`, Black has 20 legal replies. At the first depth-three
+attempt, Black's search has one ply left. It tries `a7a6` first and
+picks `b7b6` second. This second candidate is where the move-count
+rule takes effect. It tells the move picker to skip the ordinary quiet
+moves **after** this candidate. The C engine still plays `b7b6`.
+
+How many candidates should search consider? Compare the current static
+evaluation with the one two plies earlier, when the same side was on
+move. A higher score means the position is improving. At remaining
+depth `d`, the limit is `3 + d * d` for an improving position. Otherwise,
+divide that number by two, rounding down. A side's first turn has no
+earlier evaluation and uses the smaller limit. At depth one this gives
+Black a limit of two. Every legal candidate counts toward it, including
+captures.
+
+The rule applies below the root when the side to move has a knight,
+bishop, rook or queen, and a move already searched has scored above
+the tablebase-loss boundary. Check evasions stay available. A preferred
+move, killer moves and the remembered countermove also keep their places.
+When the limit is reached, a loop copies the moves that survive into
+the remaining slots. This preserves the order of any deferred captures
+and promotions.
+
+| Starting position, first depth-three attempt | C | Reference |
+| --- | --- | --- |
+| First reply | `a7a6` at node 58 | `a7a6` at node 58 |
+| Second candidate | Plays `b7b6` at node 59 | Rejects `b7b6` by continuation history |
+| Remaining 18 ordinary quiet replies | Skips all 18 | Skips all 18 |
+| First root retry | `e2e4` at node 60 | `e2e4` at node 59 |
+
+The completed depth-three search now reports `e2e4` at +87 cp and
+102 nodes, down from 1,066 nodes in lesson 70. The reference reports
+`e2e4` at +175 cp and 78 nodes. Its continuation-history test for
+`b7b6` and its evaluation correction after `a7a6` are still visible
+in the opening comparison.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

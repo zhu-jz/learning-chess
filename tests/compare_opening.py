@@ -156,9 +156,14 @@ def check_a6_return(ours, theirs):
     start = c_lines.index("play 58 ply 1 a7a6")
     end = next(i for i in range(start + 1, len(c_lines)) if c_lines[i].startswith("play "))
     assert "reply-stand-pat 353 window 155 195 nodes 58" in c_lines[start:end]
+    assert "quiet-limit ply 1 depth 1 candidate 2 skipped 18 nodes 58" in c_lines[start:end]
+    assert c_lines[end] == "play 59 ply 1 b7b6"
+    retry = next(i for i in range(end + 1, len(c_lines)) if c_lines[i].startswith("play "))
+    assert "root-window 3 155 195 335 nodes 59" in c_lines[end:retry]
+    assert c_lines[retry] == "play 60 ply 0 e2e4"
     print("White's window is 155..195. C stands pat at 353 and the reference at 353 + 11 = 364.")
     print("Black's window is -195..-155. The reference prunes b6 at history -256, then skips further quiets.")
-    print("C:", c_lines[end])
+    print("C searches b6, skips the remaining 18 quiets, and retries e4 at node 60.")
     print("Reference:", events[-1])
 
 

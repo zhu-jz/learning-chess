@@ -695,7 +695,7 @@ static void test_mate_distance_pruning(void)
             { highest, INFINITE_SCORE },
             { highest - 1, INFINITE_SCORE }
         };
-        unsigned long long nodes[] = { 0, 1, 0, 20 };
+        unsigned long long nodes[] = { 0, 1, 0, 2 };
         int scores[] = { lowest, 0, highest, 0 };
         for (int j = 0; j < 4; j++) {
             stats.nodes = 0;
@@ -786,6 +786,13 @@ static void test_deferred_captures(void)
     expect_same_move(moves[3], queen_rook);
     expect_same_move(moves[4], queen_pawn);
 
+    /* The second candidate is the king step. Skip the later queen step,
+       then search both deferred captures in their original order. */
+    assert(skip_later_quiets(&position, moves, 5, 1, 1) == 4);
+    expect_same_move(moves[1], king_step);
+    expect_same_move(moves[2], queen_rook);
+    expect_same_move(moves[3], queen_pawn);
+
     /* Bxd5 exd5 costs 44 reference units. Taking a knight allows a loss
        of up to 341, so this capture stays ahead of the quiet move. */
     position = position_from_fen("7k/8/4p3/3n4/2B5/8/8/K7", "w", "-");
@@ -794,6 +801,49 @@ static void test_deferred_captures(void)
     moves[1] = legal_move_named(position, "a1b1");
     defer_losing_captures(&position, moves, 2, NULL);
     expect_same_move(moves[0], bishop);
+}
+
+static void test_quiet_move_limit(void)
+{
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KN6", "w", "-");
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    /* Every move is quiet and the knight is worth 300. A high alpha lets
+       us count exactly how many candidates survive at depth one. */
+    for (int earlier = 299; earlier <= 301; earlier++) {
+        stats.nodes = 0;
+        stats.static_eval_at_ply[0] = earlier;
+        assert(negamax(&position, 1, 2, SCOUT_NODE, 1000, 1001,
+                       -1, NULL, NULL, NULL, &stats, &result));
+        assert(stats.nodes == (earlier < 300 ? 4 : 2));
+    }
+
+    /* The two killers and the countermove all precede ordinary quiets.
+       Even the third hint survives a limit of two. */
+    clear_move_hints(&hints);
+    hints.killers[2][0] = legal_move_named(position, "b1c3");
+    hints.killers[2][1] = legal_move_named(position, "b1a3");
+    hints.countermove[BLACK_KING][63] = legal_move_named(position, "a1a2");
+    stats.nodes = 0;
+    assert(negamax(&position, 1, 2, SCOUT_NODE, 1000, 1001,
+                   63, NULL, NULL, &hints, &stats, &result));
+    assert(stats.nodes == 3);
+
+    /* Black's knight cannot enable pruning for White. All three king
+       moves and both pawn pushes survive. */
+    position = position_from_fen("6nk/8/8/8/8/8/4P3/K7", "w", "-");
+    stats.nodes = 0;
+    assert(negamax(&position, 1, 1, SCOUT_NODE, 1000, 1001,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 5);
+
+    /* In check, try all four king escapes and carry White's last
+       evaluation forward for the next time White is on move. */
+    position = position_from_fen("4r2k/8/8/8/8/8/8/N3K3", "w", "-");
+    stats.nodes = 0;
+    assert(negamax(&position, 1, 2, SCOUT_NODE, 1000, 1001,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 4 && stats.static_eval_at_ply[2] == stats.static_eval_at_ply[0]);
 }
 
 static void test_capture_history(void)
@@ -1607,7 +1657,7 @@ int main(void)
     stats.nodes = 0;
     stats.deepest_pv_ply = 0;
     int success = negamax(&position, 4, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE, -1, NULL, NULL, NULL, &stats, &result);
-    assert(success && result.pv_length == 4 && stats.nodes == 1599);
+    assert(success && result.pv_length == 4 && stats.nodes == 193);
     check_pv(position, result, 0);
     stats.nodes = 0;
     stats.deepest_pv_ply = 0;
@@ -1647,7 +1697,7 @@ int main(void)
     stats.deepest_pv_ply = 0;
     success = negamax(&position, 2, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                       -1, NULL, NULL, NULL, &stats, &result);
-    assert(success && result.score == 0 && stats.nodes == 63);
+    assert(success && result.score == 0 && stats.nodes == 45);
     expect_move(result, "a2a3");
 
     /* Below the root, 100 halfmoves is a draw even when material is unequal.
@@ -1721,6 +1771,7 @@ int main(void)
     test_mate_distance_pruning();
     test_capture_ordering();
     test_deferred_captures();
+    test_quiet_move_limit();
     test_capture_history();
     test_quiescence_capture_history();
     test_evasion_ordering();
