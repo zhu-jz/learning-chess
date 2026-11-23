@@ -19,6 +19,9 @@ if __name__ == "__main__":
     trace_scores = "--root-scores" in sys.argv
     if trace_scores:
         sys.argv.remove("--root-scores")
+    trace_averages = "--averages" in sys.argv
+    if trace_averages:
+        sys.argv.remove("--averages")
     checked_positions = {}
 
     def trace_move(position, move, gives_check):
@@ -43,6 +46,10 @@ if __name__ == "__main__":
         at_root = position.st.ply == 0 and node_type == search.PV
         if at_root:
             before = position.nodes
+            if trace_averages:
+                leading = position.rootMoves.move[0]
+                print("root-estimate", position.rootDepth, leading.averageScore,
+                      position.optimism[position.sideToMove], file=sys.stderr)
         # On the first child's arrival, the root frame still holds the move
         # that search actually played. The node counter includes that move.
         first_child = position.st.ply == 1 and position.nodes == 1
@@ -56,6 +63,10 @@ if __name__ == "__main__":
             print("first-child", uci_move(move, position.chess960), "root-score", -score,
                   "nodes", position.nodes, file=sys.stderr)
         if at_root:
+            if trace_averages and position.rootDepth == 1 and alpha < score < beta:
+                for rm in position.rootMoves.move[:position.rootMoves.size]:
+                    print("root-average", uci_move(rm.pv[0], position.chess960),
+                          rm.averageScore, file=sys.stderr)
             print("root-window", depth, alpha, beta, score, before, position.nodes,
                   file=sys.stderr)
             if trace_depth:

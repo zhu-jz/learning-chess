@@ -50,6 +50,21 @@ def check_report(output, score, nodes, move):
     assert f"bestmove {move}" in output.splitlines()
 
 
+def depth_two_start(trace):
+    averages = {}
+    estimate = None
+    for line in trace.splitlines():
+        if line.startswith("root-average ") and estimate is None:
+            _, move, value = line.split()
+            averages[move] = int(value)
+        if line.startswith("root-estimate 2 ") and estimate is None:
+            estimate = tuple(map(int, line.split()[2:]))
+        if line.startswith("root-window 2 "):
+            window = tuple(map(int, line.split()[2:4]))
+            return averages, estimate, window
+    raise AssertionError("Missing first depth-two attempt")
+
+
 def compare(engine):
     position = "position startpos\n"
     ours = run([engine], position + "go depth 1\n")
@@ -79,6 +94,15 @@ def compare(engine):
             assert list(scores)[-1] == move
     check_report(ours.stdout, 87, 35, "e2e4")
     check_report(theirs.stdout, 87, 35, "e2e4")
+
+    ours = run([engine], position + "go depth 2\n")
+    theirs = run([sys.executable, "-B", trace, "--averages"],
+                 position + "bench 1 1 2 current depth\n")
+    averages, estimate, window = depth_two_start(ours.stderr)
+    assert (averages, estimate, window) == depth_two_start(theirs.stderr)
+    assert len(averages) == 20 and averages["e2e4"] == 121
+    assert estimate == (121, 54) and window == (102, 140)
+    print("All 20 root averages match. Depth two starts at 102..140 with optimism 54.")
 
 
 if __name__ == "__main__":

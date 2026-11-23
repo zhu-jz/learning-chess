@@ -3161,6 +3161,44 @@ at 161 to 203. The reference centers on e4's running average, 121, and
 opens at 102 to 140. The depth-two reports both choose e4. C reports
 +50 cp at 235 cumulative nodes, and the reference reports +87 cp at 56.
 
+## Lesson 63 — Keep a running score for each root move
+
+A root move is a move we can play from the position given to `go`.
+One move can be searched several times as we widen a window or try a
+greater depth. Each time its search finishes, we give its latest score
+twice the weight of its old average. We use internal score units throughout.
+
+```c
+average = (2 * score + average) / 3;
+```
+
+Each move starts at zero. In the opening, d2d3 scores 28 on four attempts.
+With C's integer division its average goes from 18 to 24 to 26 to 27.
+The fourth attempt also searches e2e4, which scores 182 on its first visit.
+Its average becomes 121. We keep the averages by starting square, ending
+square and promotion piece so that move ordering can change between attempts
+and all four promotions can have their own scores.
+
+At the next depth, e2e4 is the preferred move. Its average of 121 gives
+an initial window of 102 to 140 and an optimism value of 54. The completed
+depth-one report still gives e2e4's score of +87 cp at 35 nodes.
+To compare all 20 averages against the reference, use the trace build from
+lesson 62 and run
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_opening.py build\trace-moves.exe
+```
+
+The comparison starts both engines fresh. C initializes the averages for
+each `go`. A reference worker can retain averages across searches.
+
+At depth two both engines play e2e4 at node 36. The reference returns 182
+from that attempt, above the upper bound of 140, and plays e2e4 again at
+node 37 with a wider window. C plays Black's reply a7a5 at node 37.
+Both finish with e2e4. C reports +48 cp at 169 cumulative nodes and the
+reference reports +87 cp at 56. The next question is why the reference
+can return from the position after e2e4 before playing a black move.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

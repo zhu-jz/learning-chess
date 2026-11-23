@@ -444,7 +444,8 @@ static void expect_queen_check_nodes(struct Position *position, int ply, struct 
                                     struct QuiescenceTable *table, int alpha, int beta,
                                     unsigned long long expected_nodes)
 {
-    struct SearchStats stats = { 0, 0, table, 0 };
+    struct SearchStats stats = { 0 };
+    stats.table = table;
     struct SearchResult result;
     int success = negamax(position, 0, ply, PV_NODE, alpha, beta, -1, NULL, history, NULL, &stats, &result);
     assert(success && result.score == -900 && stats.nodes == expected_nodes);
@@ -490,6 +491,23 @@ static void test_quiescence_bounds(void)
     expect_queen_check_nodes(&checked, 2, &history, &table, -901, -900, 1);
 }
 
+static void test_promotion_averages(void)
+{
+    struct Position position = position_from_fen("7k/4P3/8/8/8/8/8/7K", "w", "-");
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    struct Move knight = legal_move_named(position, "e7e8n");
+    int *average = stats.root_average[knight.from][knight.to];
+    average[WHITE_KNIGHT] = -30;
+    assert(negamax(&position, 1, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    /* All four promotions use e7 and e8. Only the knight inherits -30. */
+    assert(average[WHITE_KNIGHT] == (2 * 300 - 30) / 3);
+    assert(average[WHITE_BISHOP] == 2 * 300 / 3);
+    assert(average[WHITE_ROOK] == 2 * 500 / 3);
+    assert(average[WHITE_QUEEN] == 2 * 900 / 3);
+}
+
 static void test_aspiration_windows(void)
 {
     /* Every root move reaches the fifty-move threshold, making the true
@@ -500,7 +518,9 @@ static void test_aspiration_windows(void)
     history.count = 0;
     remember_position(&history, &position);
     prepare_repetition_history(&history);
-    struct SearchStats stats = { 7, MAX_SEARCH_PLY, NULL, 0 };
+    struct SearchStats stats = { 0 };
+    stats.nodes = 7;
+    stats.deepest_pv_ply = MAX_SEARCH_PLY;
     struct SearchResult result;
     int success = search_iteration(&position, 1, NULL, &history, NULL, &stats, &result);
     assert(success && result.score == 0 && stats.nodes == 7 + 23);
@@ -515,7 +535,8 @@ static void test_aspiration_windows(void)
     /* Near mate the squared estimate opens the window wide enough for zero. */
     unsigned long long expected_nodes[] = { 23, 46, 24, 46, 24, 23, 23 };
     for (int i = 0; i < 7; i++) {
-        previous.score = estimates[i];
+        previous.score = 0;
+        stats.root_average[preferred.from][preferred.to][EMPTY] = estimates[i];
         stats.nodes = 7;
         stats.deepest_pv_ply = MAX_SEARCH_PLY;
         success = search_iteration(&position, 2, &previous, &history, NULL, &stats, &result);
@@ -527,7 +548,7 @@ static void test_aspiration_windows(void)
         assert(history.count == 1 && history.can_repeat[0] == 0);
         assert(same_repetition_position(&position, &history.positions[0]));
         assert(position.halfmove_clock == 99 && position.fullmove_number == 1);
-        assert(previous.score == estimates[i] && previous.pv_length == 1);
+        assert(previous.score == 0 && previous.pv_length == 1);
         expect_same_move(previous.pv[0], preferred);
     }
 
@@ -537,6 +558,7 @@ static void test_aspiration_windows(void)
         previous.score = direction == 0 ? -50 : 50;
         int first_attempt_nodes = direction == 0 ? 1 : 23;
         for (int allowed = first_attempt_nodes - 1; allowed <= first_attempt_nodes + 1; allowed++) {
+            stats.root_average[preferred.from][preferred.to][EMPTY] = previous.score;
             result = previous;
             stats.nodes = ULLONG_MAX - allowed;
             stats.deepest_pv_ply = 0;
@@ -1606,6 +1628,7 @@ int main(void)
     test_first_root_cutoff();
     test_root_generation_order();
     test_aspiration_windows();
+    test_promotion_averages();
     test_quiescence_bounds();
     test_mate_distance_pruning();
     test_capture_ordering();

@@ -89,6 +89,7 @@ struct SearchStats {
     int deepest_pv_ply;       /* Deepest positive-depth PV node this iteration. */
     struct QuiescenceTable *table;
     int root_optimism;        /* Opposite sides use opposite signs. */
+    int root_average[64][64][WHITE_QUEEN + 1]; /* From, to, promotion type (EMPTY for none). */
 };
 
 /* One row answers: after this particular move, which replies worked? */
@@ -1950,6 +1951,15 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             return 0;
         }
         int score = -reply.score;
+        if (ply == 0 && depth > 0) {
+            /* A scout and its re-search produce one result for this move. */
+            struct Move move = moves[i];
+            int *average = &stats->root_average[move.from][move.to][piece_type(move.promotion)];
+            *average = (2 * score + *average) / 3;
+#ifdef TRACE_SEARCH_MOVES
+            fprintf(stderr, "root-average %s %d\n", played, *average);
+#endif
+        }
 #ifdef TRACE_SEARCH_MOVES
         if (ply == 0)
             fprintf(stderr, "root-score %s %d\n", played, score);
@@ -2166,14 +2176,16 @@ static int search_iteration(const struct Position *position, int depth,
                             struct MoveHints *hints,
                             struct SearchStats *stats, struct SearchResult *result)
 {
-    /* This engine starts from the previous completed score, or zero at depth one. */
+    /* Keep the exact score in the UCI result. The preferred move's average
+       estimates the next search window and its optimism. */
     int estimate = 0;
     const struct Move *preferred = NULL;
     struct Move preferred_move;
     if (previous != NULL) {
-        estimate = previous->score;
-        if (previous->pv_length > 0)
+        if (previous->pv_length > 0) {
             preferred = &previous->pv[0];
+            estimate = stats->root_average[preferred->from][preferred->to][piece_type(preferred->promotion)];
+        }
     } else if (first_root_move(position, &preferred_move))
         preferred = &preferred_move;
 
@@ -2184,6 +2196,9 @@ static int search_iteration(const struct Position *position, int depth,
         stats->table->next = 0;
     }
     stats->root_optimism = optimism;
+#ifdef TRACE_SEARCH_MOVES
+    fprintf(stderr, "root-estimate %d %d %d\n", depth, estimate, optimism);
+#endif
     int margin = 19 + estimate * estimate / 16023;
     int alpha = estimate - margin;
     int beta = estimate + margin;
@@ -2257,7 +2272,8 @@ static void read_go_command(const struct Position *position, const struct Positi
     static struct QuiescenceTable table;
     table.count = 0;
     table.next = 0;
-    struct SearchStats stats = { 0, 0, &table, 0 };
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
     struct SearchResult result;
     for (int current_depth = 1; current_depth <= depth; current_depth++) {
         /* Reuse only the last completed iteration of this go command. */
