@@ -467,6 +467,9 @@ static void test_quiescence_bounds(void)
     remember_position(&history, &checked);
     static struct QuiescenceTable table;
     expect_queen_check_nodes(&checked, 1, &history, &table, -901, -900, 1);
+    struct Move *evasion = find_saved_move(&table, &checked);
+    assert(evasion != NULL);
+    expect_same_move(*evasion, legal_move_named(checked, "h8g8"));
     expect_queen_check_nodes(&checked, 1, &history, &table, -901, -900, 0); /* Lower = beta. */
     expect_queen_check_nodes(&checked, 1, &history, &table, -900, -899, 1); /* Lower too low. */
     expect_queen_check_nodes(&checked, 1, &history, &table, -900, -899, 0); /* Upper = alpha. */
@@ -502,9 +505,24 @@ static void test_saved_static_eval(void)
     struct PositionHistory history = { 0 };
     remember_position(&history, &position);
     struct SearchResult result;
+    /* Rxg1 ties alpha. We can report the line we searched, but the
+       initial window already required 500 and the move did not beat it. */
+    assert(negamax(&position, 0, 0, PV_NODE, 500, 502,
+                   -1, NULL, &history, NULL, &stats, &result));
+    expect_move(result, "b1g1");
+    assert(find_saved_move(&table, &position) == NULL);
     assert(negamax(&position, 0, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                    -1, NULL, &history, NULL, &stats, &result));
     expect_move(result, "b1g1");
+    struct Move *capture = find_saved_move(&table, &position);
+    assert(capture != NULL);
+    expect_same_move(*capture, result.pv[0]);
+    /* Returning only an upper bound on the next visit preserves Rxg1. */
+    assert(negamax(&position, 0, 0, PV_NODE, 500, 502,
+                   -1, NULL, &history, NULL, &stats, &result));
+    capture = find_saved_move(&table, &position);
+    assert(capture != NULL);
+    expect_same_move(*capture, legal_move_named(position, "b1g1"));
     int bound;
     assert(quiescence_cutoff(&table, &position, 0, &history, 500, 501, &bound));
     assert(result.score == 500 && bound == 500);
@@ -512,6 +530,7 @@ static void test_saved_static_eval(void)
     assert(search_static_eval(&position, 0, &stats) == -400);
     assert(table.eval_count == count);
     position.halfmove_clock++;
+    assert(find_saved_move(&table, &position) == NULL);
     assert(search_static_eval(&position, 0, &stats) == -400);
     assert(table.eval_count == count + 1);
 }

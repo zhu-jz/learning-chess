@@ -3273,6 +3273,47 @@ plays a7a5. The reference reduces that ply to zero and uses the score in
 quiescence. At depth two C reports +48 cp at 169 nodes and the reference
 reports +87 cp at 56.
 
+## Lesson 66 — Remember the move that raised alpha
+
+In the position from lesson 65, White can play Rxg1 and score +500.
+Should the table remember Rxg1? That depends on what the search asked
+the move to prove. In a wide window, White can stand pat at −400.
+Rxg1 raises alpha to +500, so we save it. If alpha already starts at
++500, the same capture ties the threshold. A first visit with that
+window leaves the move slot empty. If an earlier visit already saved
+Rxg1, the tie leaves that move available.
+
+The C search records alpha just before the move loop, after considering
+stand pat. When the loop finishes with a higher alpha, the first move of
+the best line tells us which move earned that increase. The same rule
+works when a quiet king move gets out of check or a capture reaches beta
+and ends the search early.
+
+The table keeps up to 64 positions with saved moves during each `go`.
+A new improving move for the same position updates its slot. Keeping the
+move slots separate lets us save a check evasion even though a checked
+king cannot stand pat.
+
+There are two consecutive lookups to watch in the opening trace.
+At the start of depth two, the starting position has e2e4 saved for
+White. After White plays it, the table has Black's evaluation of −182.
+Black stood pat there at depth one, so the move lookup is empty.
+
+```text
+cached-move e2e4 nodes 35
+play 36 ply 0 e2e4
+seldepth-rise 1 nodes 36
+cached-static -182 optimism -54 nodes 36
+cached-move none nodes 36
+```
+
+Rebuild the trace executable as in lesson 51 and run the comparison.
+It checks both C lookups and the reference entry after e2e4.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_opening.py build\trace-moves.exe
+```
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

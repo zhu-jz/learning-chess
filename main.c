@@ -83,6 +83,11 @@ struct StaticEvalEntry {
     int score;                /* Evaluation before searching any moves. */
 };
 
+struct SavedMove {
+    struct Position position;
+    struct Move move;
+};
+
 struct QuiescenceTable {
     struct QuiescenceEntry entries[QUIESCENCE_SLOTS];
     int count;
@@ -90,6 +95,9 @@ struct QuiescenceTable {
     struct StaticEvalEntry evals[QUIESCENCE_SLOTS];
     int eval_count;
     int next_eval;
+    struct SavedMove moves[QUIESCENCE_SLOTS];
+    int move_count;
+    int next_move;
 };
 
 struct SearchStats {
@@ -1765,6 +1773,35 @@ static void save_quiescence_bound(struct QuiescenceTable *table, const struct Po
 
 enum { SCOUT_NODE, PV_NODE };
 
+static int same_table_position(const struct Position *a, const struct Position *b)
+{
+    return a->halfmove_clock == b->halfmove_clock && same_repetition_position(a, b);
+}
+
+static struct Move *find_saved_move(struct QuiescenceTable *table, const struct Position *position)
+{
+    for (int i = 0; i < table->move_count; i++) {
+        if (same_table_position(&table->moves[i].position, position))
+            return &table->moves[i].move;
+    }
+    return NULL;
+}
+
+static void save_table_move(struct QuiescenceTable *table, const struct Position *position,
+                            struct Move move)
+{
+    struct Move *saved = find_saved_move(table, position);
+    if (saved != NULL) {
+        *saved = move;
+        return;
+    }
+    table->moves[table->next_move].position = *position;
+    table->moves[table->next_move].move = move;
+    table->next_move = (table->next_move + 1) % QUIESCENCE_SLOTS;
+    if (table->move_count < QUIESCENCE_SLOTS)
+        table->move_count++;
+}
+
 static int search_static_eval(const struct Position *position, int optimism,
                               struct SearchStats *stats)
 {
@@ -1776,11 +1813,15 @@ static int search_static_eval(const struct Position *position, int optimism,
         const struct StaticEvalEntry *entry = &table->evals[i];
         /* The evaluator uses the halfmove clock. The route here and the
            current optimism do not change which saved evaluation we read. */
-        if (entry->position.halfmove_clock == position->halfmove_clock
-            && same_repetition_position(&entry->position, position)) {
+        if (same_table_position(&entry->position, position)) {
 #ifdef TRACE_SEARCH_MOVES
+            struct Move *saved = find_saved_move(table, position);
+            char name[6] = "none";
+            if (saved != NULL)
+                move_to_string(*saved, name);
             fprintf(stderr, "cached-static %d optimism %d nodes %llu\n",
                     entry->score, optimism, stats->nodes);
+            fprintf(stderr, "cached-move %s nodes %llu\n", name, stats->nodes);
 #endif
             return entry->score;
         }
@@ -2046,6 +2087,10 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
     if (table != NULL)
         save_quiescence_bound(table, position, ply, history, result->score, beta);
+    /* starting_alpha already includes stand pat. Only a played move can
+       raise it from there. A later fail-low keeps any earlier saved move. */
+    if (stats->table != NULL && alpha > starting_alpha)
+        save_table_move(stats->table, position, result->pv[0]);
     /* A cutoff or a completed improvement supplies a best move. An upper
        bound alone does not. A failed child returned before reaching here. */
     if (depth > 0 && hints != NULL && alpha > starting_alpha) {
@@ -2316,6 +2361,8 @@ static void read_go_command(const struct Position *position, const struct Positi
     table.next = 0;
     table.eval_count = 0;
     table.next_eval = 0;
+    table.move_count = 0;
+    table.next_move = 0;
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct SearchResult result;
