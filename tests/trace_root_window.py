@@ -22,6 +22,10 @@ if __name__ == "__main__":
     trace_averages = "--averages" in sys.argv
     if trace_averages:
         sys.argv.remove("--averages")
+    trace_opening_child = "--opening-child" in sys.argv
+    if trace_opening_child:
+        sys.argv.remove("--opening-child")
+    inside_opening_child = False
     checked_positions = {}
 
     def trace_move(position, move, gives_check):
@@ -34,15 +38,20 @@ if __name__ == "__main__":
         if miss_after_checks and ply == 0 and gives_check and name in ("g6h5", "g6h6"):
             checked_positions[position.st.key] = name
 
-    def probe_with_two_misses(key):
+    def trace_probe(key):
         hit, entry = original_probe(key)
-        if hit and key in checked_positions:
+        if inside_opening_child and hit:
+            print("child-table", "move", search.tte_move(entry), "eval", search.tte_eval(entry),
+                  "value", search.tte_value(entry), "bound", search.tte_bound(entry),
+                  file=sys.stderr)
+        if miss_after_checks and hit and key in checked_positions:
             print("forced-miss", checked_positions[key], "bound", search.tte_bound(entry),
                   "value", search.tte_value(entry), file=sys.stderr)
             return False, entry
         return hit, entry
 
     def trace_search(position, alpha, beta, depth, cut_node, node_type):
+        global inside_opening_child
         at_root = position.st.ply == 0 and node_type == search.PV
         if at_root:
             before = position.nodes
@@ -56,7 +65,16 @@ if __name__ == "__main__":
         root_child = trace_scores and position.st.ply == 1
         if first_child or root_child:
             move = position.stack[position.st_idx - 1].currentMove
+        # Node 36 is the first child of the opening's depth-two iteration.
+        watch = trace_opening_child and position.st.ply == 1 and position.nodes == 36
+        if watch:
+            inside_opening_child = True
+            print("child-search", depth, alpha, beta, "pv", int(node_type == search.PV),
+                  "in-check", int(bool(position.st.checkersBB)), file=sys.stderr)
         score = original_search(position, alpha, beta, depth, cut_node, node_type)
+        if watch:
+            inside_opening_child = False
+            print("child-return", score, "nodes", position.nodes, file=sys.stderr)
         if root_child:
             print("root-score", uci_move(move, position.chess960), -score, file=sys.stderr)
         if first_child:
@@ -81,6 +99,18 @@ if __name__ == "__main__":
         original_print_pv(position, depth, alpha, beta, final)
 
     search.search_node = trace_search
+    if trace_opening_child:
+        original_qsearch = search.qsearch_node
+
+        def trace_qsearch(position, alpha, beta, depth, node_type):
+            if inside_opening_child:
+                print("child-quiescence", depth, alpha, beta, file=sys.stderr)
+            score = original_qsearch(position, alpha, beta, depth, node_type)
+            if inside_opening_child:
+                print("child-stand-pat", position.st.staticEval, file=sys.stderr)
+            return score
+
+        search.qsearch_node = trace_qsearch
     trace_depth = "--seldepth" in sys.argv
     if trace_depth:
         sys.argv.remove("--seldepth")
@@ -92,5 +122,6 @@ if __name__ == "__main__":
     if miss_after_checks:
         sys.argv.remove("--miss-after-checks")
         search.do_move = trace_move
-        search.tt_probe = probe_with_two_misses
+    if trace_opening_child or miss_after_checks:
+        search.tt_probe = trace_probe
     runpy.run_path(str(reference / "__main__.py"), run_name="__main__")

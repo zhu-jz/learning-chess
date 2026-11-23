@@ -3199,6 +3199,41 @@ Both finish with e2e4. C reports +48 cp at 169 cumulative nodes and the
 reference reports +87 cp at 56. The next question is why the reference
 can return from the position after e2e4 before playing a black move.
 
+## Lesson 64 — Follow e4 into quiescence
+
+At node 36 White has just played e2e4. Black has one ply left to
+search. White's window of 102 to 140 becomes −140 to −102 for Black
+because negamax reverses the signs and swaps the ends.
+
+The reference looks up the position in its transposition table, which
+stores results from earlier visits. It finds a static evaluation of
+−182, an upper bound of −182, and an empty move field. The score and
+the move answer two different questions here.
+
+1. **How deep should Black search?** This is a principal-variation node,
+   Black is outside check, and the table has no move to try first.
+   The reference reduces the remaining depth by one. That takes it
+   from depth one into quiescence at depth zero.
+2. **What score does quiescence start with?** It reads −182 from the
+   table as its stand-pat score. No tactical reply is played, so Black
+   returns −182 with the node counter still at 36. A fresh static
+   evaluation with Black's depth-two optimism of −54 gives −202.
+
+Back at the root, White's +182 exceeds the upper end of 140. The
+reference retries e2e4 at node 37 with a window of 102 to 201 and an
+effective root depth of one. The completed depth-two iteration reports
++87 cp at 56 nodes. C spends node 37 on Black's a7a5 and finishes at
++48 cp and 169 nodes.
+
+Run the opening comparison with the trace build from lesson 51. It checks
+the reference's two table reads, the transition to quiescence, the score
+on return, and the retry. It also prints the move each engine plays at
+node 37 so that we can see it change as we implement these rules in C.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_opening.py build\trace-moves.exe
+```
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
