@@ -1415,6 +1415,14 @@ static int same_move(struct Move a, struct Move b)
     return a.from == b.from && a.to == b.to && a.promotion == b.promotion;
 }
 
+/* Continuation history uses the rook's starting square for castling. */
+static int history_destination(struct Move move)
+{
+    if (move.rook_from != -1)
+        return move.rook_from;
+    return move.to;
+}
+
 /* For ordinary quiet moves and quiet escapes, the reference gives the
    previous-move entry twice the weight of the general history entry. */
 static int quiet_move_score(const struct Position *position, struct Move move,
@@ -1425,9 +1433,9 @@ static int quiet_move_score(const struct Position *position, struct Move move,
         return 0;
     int score = hints->quiet_history[position->side_to_move][move.from][move.to];
     if (replies != NULL)
-        score += 2 * replies->score[position->board[move.from]][move.to];
+        score += 2 * replies->score[position->board[move.from]][history_destination(move)];
     if (two_plies_back != NULL)
-        score += two_plies_back->score[position->board[move.from]][move.to];
+        score += two_plies_back->score[position->board[move.from]][history_destination(move)];
     return score;
 }
 
@@ -1602,13 +1610,23 @@ static void update_reply_history(struct ReplyHistory *replies, const struct Posi
                                  struct Move move, int change)
 {
     int piece = position->board[move.from];
-    int scaled = 128 * replies->score[piece][move.to];
+    int to = history_destination(move);
+    int scaled = 128 * replies->score[piece][to];
     int value = (scaled + change - scaled * abs(change) / 50000) / 128;
     if (value < -128)
         value = -128;
     if (value > 127)
         value = 127;
-    replies->score[piece][move.to] = (signed char)value;
+    replies->score[piece][to] = (signed char)value;
+}
+
+/* A missing earlier move uses the reference's pre-root value of -1.
+   A real move has its own row, whose entries start at zero. */
+static int reply_value(const struct ReplyHistory *row, int piece, int to)
+{
+    if (row == NULL)
+        return -1;
+    return row->score[piece][to];
 }
 
 /* Learning weights differ from ordering weights. Round each change toward
@@ -2013,6 +2031,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
     struct ReplyHistory *replies = NULL;
     struct ReplyHistory *two_plies_back = NULL;
+    struct ReplyHistory *four_plies_back = NULL;
     if (hints != NULL) {
         /* Each child inherits the row for the move that reached it.
            A fresh path has no incoming move, even if the slot was used before. */
@@ -2022,6 +2041,8 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             replies = hints->replies_at_ply[ply];
             if (ply >= 2)
                 two_plies_back = hints->replies_at_ply[ply - 1];
+            if (ply >= 4)
+                four_plies_back = hints->replies_at_ply[ply - 3];
         }
     }
     if (in_check) {
@@ -2039,7 +2060,8 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     search_move_first(moves, count, preferred);
     int move_limit = 0;
     int ordinary_start = count;
-    if (depth > 0 && ply > 0 && !in_check && has_non_pawn_material(position)) {
+    int can_prune = depth > 0 && ply > 0 && has_non_pawn_material(position);
+    if (can_prune && !in_check) {
         move_limit = 3 + depth * depth;
         if (static_eval <= earlier_eval)
             move_limit /= 2;
@@ -2050,9 +2072,10 @@ static int negamax(const struct Position *position, int depth, int ply, int node
        tried. An improving move is never added to the list of failures. */
     struct Move failed_moves[32];
     int failed_count = 0;
+    int searched_count = 0;
     for (int i = 0; i < count; i++) {
-        /* In check we must search every evasion, including quiet moves.
-           Otherwise quiescence searches only captures and promotions. */
+        /* Quiescence considers all evasions in check. Otherwise it
+           considers only captures and promotions. */
         if (depth == 0 && !in_check && is_quiet_move(position, moves[i]))
             continue;
         if (move_limit && i + 1 >= move_limit && result->score > TABLEBASE_LOSS) {
@@ -2069,11 +2092,35 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         int child_depth = depth;
         if (child_depth > 0)
             child_depth--;
-        if (stats->nodes == ULLONG_MAX || !apply_move(&child, moves[i])) {
+        if (!apply_move(&child, moves[i])) {
             free(moves);
             return 0;
         }
+        /* Below our depth-four root, every child depth is already below
+           the reference's reduced-depth limit of four for this test. */
+        if (can_prune && hints != NULL && result->score > TABLEBASE_LOSS
+            && is_quiet_move(position, moves[i]) && !is_in_check(&child, child.side_to_move)) {
+            int piece = position->board[moves[i].from];
+            int to = history_destination(moves[i]);
+            int last = reply_value(replies, piece, to);
+            int two_back = reply_value(two_plies_back, piece, to);
+            int four_back = reply_value(four_plies_back, piece, to);
+            int history_score = 128 * (last + two_back + four_back);
+            if (history_score < -3875 * (depth - 1)) {
+#ifdef TRACE_SEARCH_MOVES
+                char skipped[6];
+                move_to_string(moves[i], skipped);
+                fprintf(stderr, "history-prune %s entries %d %d %d depth %d nodes %llu\n",
+                        skipped, last, two_back, four_back, depth, stats->nodes);
+#endif
+                continue;
+            }
+        }
         /* Count the move once. A full-window re-search below reuses this child. */
+        if (stats->nodes == ULLONG_MAX) {
+            free(moves);
+            return 0;
+        }
         stats->nodes++;
 #ifdef TRACE_SEARCH_MOVES
         char played[6];
@@ -2089,9 +2136,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         /* Keep the same child and history entry for both searches. */
         if (hints != NULL) {
             int mover = position->board[moves[i].from]; /* A promoting pawn is still a pawn here. */
-            int to = moves[i].to;
-            if (moves[i].rook_from != -1)
-                to = moves[i].rook_from; /* Reference castles are encoded king-to-rook. */
+            int to = history_destination(moves[i]);
             hints->replies_at_ply[ply + 1] = &hints->continuation[mover][to];
         }
         int success;
@@ -2161,16 +2206,16 @@ static int negamax(const struct Position *position, int depth, int ply, int node
                     *countermove = moves[i];
                 int bonus = depth * depth;
                 update_quiet_history(hints, position->side_to_move, moves[i], bonus);
-                /* At positive depth every earlier move was searched. Penalize
-                   its quiet alternatives once, even if PVS searched twice.
-                   Later moves were not tried and supply no evidence. */
-                for (int j = 0; j < i; j++) {
+                for (int j = 0; j < searched_count; j++) {
                     if (is_quiet_move(position, moves[j]))
                         update_quiet_history(hints, position->side_to_move, moves[j], -bonus);
                 }
             }
             break;
         }
+        /* Keep only played alternatives in the prefix used for penalties.
+           A history-pruned candidate supplies no evidence about its score. */
+        moves[searched_count++] = moves[i];
     }
     if (table != NULL)
         save_quiescence_bound(table, position, ply, history, result->score, beta);

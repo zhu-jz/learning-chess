@@ -157,14 +157,17 @@ def check_a6_return(ours, theirs):
     end = next(i for i in range(start + 1, len(c_lines)) if c_lines[i].startswith("play "))
     assert "reply-stand-pat 353 window 155 195 nodes 58" in c_lines[start:end]
     assert "quiet-limit ply 1 depth 1 candidate 2 skipped 18 nodes 58" in c_lines[start:end]
-    assert c_lines[end] == "play 59 ply 1 b7b6"
-    retry = next(i for i in range(end + 1, len(c_lines)) if c_lines[i].startswith("play "))
-    assert "root-window 3 155 195 335 nodes 59" in c_lines[end:retry]
-    assert c_lines[retry] == "play 60 ply 0 e2e4"
+    assert "history-prune b7b6 entries 0 -1 -1 depth 1 nodes 58" in c_lines[start:end]
+    assert "root-window 3 155 195 353 nodes 58" in c_lines[start:end]
+    c_plays = [line for line in c_lines if line.startswith("play ")]
+    ref_plays = [line for line in ref_lines if line.startswith("play ")]
+    assert c_plays[:60] == ref_plays[:60]
+    assert c_plays[58:60] == ["play 59 ply 0 e2e4", "play 60 ply 0 d2d4"]
+    assert c_plays[60] == "play 61 ply 1 a7a6"
+    assert ref_plays[60] == "play 61 ply 0 e2e3"
     print("White's window is 155..195. C stands pat at 353 and the reference at 353 + 11 = 364.")
-    print("Black's window is -195..-155. The reference prunes b6 at history -256, then skips further quiets.")
-    print("C searches b6, skips the remaining 18 quiets, and retries e4 at node 60.")
-    print("Reference:", events[-1])
+    print("Both searches prune b6 at history -256 and retry e4 at node 59.")
+    print("At node 61 C replies to d4 with a6. The reference tries e3 at the root.")
 
 
 def check_opening_child(engine, ours, theirs):

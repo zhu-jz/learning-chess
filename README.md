@@ -3495,6 +3495,43 @@ The completed depth-three search now reports `e2e4` at +87 cp and
 `b7b6` and its evaluation correction after `a7a6` are still visible
 in the opening comparison.
 
+## Lesson 72 — Why picking b6 costs no node
+
+After `1. e4`, Black has searched `a7a6` and picked `b7b6`. Lesson 71
+removed the 18 ordinary quiet replies that follow. Search now has one
+more decision to make about the candidate already in hand. Has this
+pawn move done well enough after earlier moves to deserve a search?
+
+For a quiet move that gives no check, look up the moving piece and its
+destination in three continuation-history rows. Each row belongs to a
+move on the current search path. A real move starts with zero for every
+reply. A move before the root contributes −1.
+
+| How far back from Black's turn? | Row used for the black pawn going to b6 | Value |
+| --- | --- | ---: |
+| One ply | White's e2e4 | 0 |
+| Two plies | Before the root | −1 |
+| Four plies | Before the root | −1 |
+
+Multiply the sum by 128. Black gets `128 * (0 - 1 - 1) = -256`.
+At remaining depth `d`, skip the candidate if the result is strictly
+below `-3875 * (d - 1)`. Here one ply remains, so the threshold is
+zero. A score of exactly zero would let b6 through.
+
+Search makes this test below the root, with non-pawn material on the
+moving side, after an earlier move has scored above the tablebase-loss
+boundary. It makes a board copy to check whether the candidate gives
+check. If history rejects the move, the copy is discarded before the
+node counter advances. Only played alternatives can later earn a
+history penalty.
+
+Both engines now retry `e2e4` at node 59 and try `d2d4` at node 60.
+The scores already differ on the retry. C gets +182 internal units
+for e4 and the reference gets +364. At node 61 C searches Black's
+`a7a6` after d4, while the reference has returned to the root for
+`e2e3`. The completed depth-three reports are +87 cp in 97 nodes
+for C and +175 cp in 78 nodes for the reference.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

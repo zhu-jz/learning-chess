@@ -824,6 +824,10 @@ static void test_quiet_move_limit(void)
     hints.killers[2][0] = legal_move_named(position, "b1c3");
     hints.killers[2][1] = legal_move_named(position, "b1a3");
     hints.countermove[BLACK_KING][63] = legal_move_named(position, "a1a2");
+    /* Give both later hints enough history to pass the separate reply test. */
+    hints.replies_at_ply[2] = &hints.continuation[BLACK_KING][63];
+    hints.replies_at_ply[2]->score[WHITE_KNIGHT][hints.killers[2][1].to] = 2;
+    hints.replies_at_ply[2]->score[WHITE_KING][hints.countermove[BLACK_KING][63].to] = 2;
     stats.nodes = 0;
     assert(negamax(&position, 1, 2, SCOUT_NODE, 1000, 1001,
                    63, NULL, NULL, &hints, &stats, &result));
@@ -844,6 +848,72 @@ static void test_quiet_move_limit(void)
     assert(negamax(&position, 1, 2, SCOUT_NODE, 1000, 1001,
                    -1, NULL, NULL, NULL, &stats, &result));
     assert(stats.nodes == 4 && stats.static_eval_at_ply[2] == stats.static_eval_at_ply[0]);
+}
+
+static void test_reply_history_pruning(void)
+{
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KN6", "w", "-");
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    struct Move first = legal_move_named(position, "b1a3");
+    struct Move second = legal_move_named(position, "b1c3");
+    clear_move_hints(&hints);
+    hints.killers[4][0] = first;
+    hints.killers[4][1] = second;
+    stats.static_eval_at_ply[2] = 300;
+    /* At ply four the incoming moves are in slots 4, 3, 2 and 1.
+       Give the unused third move a large value to detect a wrong offset. */
+    for (int i = 1; i <= 4; i++)
+        hints.replies_at_ply[i] = &hints.continuation[BLACK_KING][i];
+    hints.replies_at_ply[4]->score[WHITE_KNIGHT][second.to] = 1;
+    hints.replies_at_ply[3]->score[WHITE_KNIGHT][second.to] = -1;
+    hints.replies_at_ply[2]->score[WHITE_KNIGHT][second.to] = 100;
+    for (int oldest = -1; oldest <= 0; oldest++) {
+        stats.nodes = 0;
+        hints.replies_at_ply[1]->score[WHITE_KNIGHT][second.to] = oldest;
+        assert(negamax(&position, 1, 4, SCOUT_NODE, 1000, 1001,
+                       63, NULL, NULL, &hints, &stats, &result));
+        assert(stats.nodes == (oldest < 0 ? 1 : 2));
+    }
+
+    /* At depth two, -31 * 128 falls below -3875 and -30 * 128 passes.
+       Each played move reaches the fifty-move draw, so it costs one node. */
+    position.halfmove_clock = 99;
+    for (int oldest = -31; oldest <= -30; oldest++) {
+        stats.nodes = 0;
+        hints.replies_at_ply[1]->score[WHITE_KNIGHT][second.to] = oldest;
+        assert(negamax(&position, 2, 4, SCOUT_NODE, 1000, 1001,
+                       63, NULL, NULL, &hints, &stats, &result));
+        assert(stats.nodes == (oldest == -31 ? 2 : 3));
+    }
+
+    /* Now Nc3 gives check. Even negative history must let Black respond. */
+    position = position_from_fen("8/8/8/3k4/8/8/8/KN6", "w", "-");
+    hints.replies_at_ply[1]->score[WHITE_KNIGHT][second.to] = -1;
+    stats.nodes = 0;
+    assert(negamax(&position, 1, 4, SCOUT_NODE, 1000, 1001,
+                   35, NULL, NULL, &hints, &stats, &result));
+    assert(stats.nodes > 2);
+
+    /* Qxd5 fails first. Skip Kb1 by history, try Ka2, then cut off on
+       Qb1. Of the two king moves only Ka2 earns a quiet-history penalty. */
+    position = position_from_fen("7k/8/4p3/3r4/8/8/8/K2Q4", "w", "-");
+    first = legal_move_named(position, "d1d5");
+    struct Move kb1 = legal_move_named(position, "a1b1");
+    struct Move ka2 = legal_move_named(position, "a1a2");
+    struct Move qb1 = legal_move_named(position, "d1b1");
+    clear_move_hints(&hints);
+    hints.killers[1][0] = kb1;
+    hints.killers[1][1] = ka2;
+    hints.countermove[BLACK_KING][63] = qb1;
+    hints.replies_at_ply[1] = &hints.continuation[BLACK_KING][63];
+    hints.replies_at_ply[1]->score[WHITE_KING][ka2.to] = 2;
+    hints.replies_at_ply[1]->score[WHITE_QUEEN][qb1.to] = 2;
+    assert(negamax(&position, 1, 1, PV_NODE, -INFINITE_SCORE, 200,
+                   63, &first, NULL, &hints, &stats, &result));
+    expect_move(result, "d1b1");
+    assert(hints.quiet_history[WHITE][kb1.from][kb1.to] == 0);
+    assert(hints.quiet_history[WHITE][ka2.from][ka2.to] == -1);
 }
 
 static void test_capture_history(void)
@@ -1772,6 +1842,7 @@ int main(void)
     test_capture_ordering();
     test_deferred_captures();
     test_quiet_move_limit();
+    test_reply_history_pruning();
     test_capture_history();
     test_quiescence_capture_history();
     test_evasion_ordering();
