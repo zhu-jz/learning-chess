@@ -1941,6 +1941,12 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         /* Stand pat: use static evaluation as our baseline while considering captures
            and promotions. This is a search assumption, not a legal pass. */
         result->score = static_eval;
+#ifdef TRACE_SEARCH_MOVES
+        /* Trace the horizon after a root move and its reply. */
+        if (ply == 2)
+            fprintf(stderr, "reply-stand-pat %d window %d %d nodes %llu\n",
+                    static_eval, alpha, beta, stats->nodes);
+#endif
         if (result->score >= beta) {
             free(moves);
             return 1;

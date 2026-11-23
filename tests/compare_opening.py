@@ -128,6 +128,38 @@ def compare(engine):
         plays = [line for line in output.splitlines() if line.startswith("play ")]
         assert plays[56:58] == ["play 57 ply 0 e2e4", "play 58 ply 1 a7a6"]
     print("Black's 20 quiet replies tie in the reference. Both engines play a7a6 at node 58.")
+    check_a6_return(ours, theirs)
+
+
+def check_a6_return(ours, theirs):
+    # A candidate returned by the picker costs a node only if search plays it.
+    ref_lines = theirs.stderr.splitlines()
+    start = ref_lines.index("play 57 ply 0 e2e4")
+    end = ref_lines.index("play 59 ply 0 e2e4")
+    events = [line for line in ref_lines[start:end + 1] if not line.startswith("quiet-score ")]
+    assert events == [
+        "play 57 ply 0 e2e4",
+        "black-window -195 -155",
+        "black-candidate a7a6 skip-quiets 0",
+        "play 58 ply 1 a7a6",
+        "a6-window 155 195",
+        "a6-evaluation 353 correction 11 adjusted 364",
+        "a6-return 364 nodes 58",
+        "black-candidate b7b6 skip-quiets 0",
+        "b6-history 0 -1 -1 grain 128 depth 1",
+        "black-candidate none skip-quiets 1",
+        "black-return -364 nodes 58",
+        "root-window 3 155 195 364 56 58",
+        "play 59 ply 0 e2e4",
+    ], events
+    c_lines = ours.stderr.splitlines()
+    start = c_lines.index("play 58 ply 1 a7a6")
+    end = next(i for i in range(start + 1, len(c_lines)) if c_lines[i].startswith("play "))
+    assert "reply-stand-pat 353 window 155 195 nodes 58" in c_lines[start:end]
+    print("White's window is 155..195. C stands pat at 353 and the reference at 353 + 11 = 364.")
+    print("Black's window is -195..-155. The reference prunes b6 at history -256, then skips further quiets.")
+    print("C:", c_lines[end])
+    print("Reference:", events[-1])
 
 
 def check_opening_child(engine, ours, theirs):

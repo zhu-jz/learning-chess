@@ -26,6 +26,8 @@ if __name__ == "__main__":
     if trace_opening_child:
         sys.argv.remove("--opening-child")
     inside_opening_child = False
+    trace_replies = "--opening-replies" in sys.argv
+    inside_a6_leaf = False
     checked_positions = {}
 
     def trace_move(position, move, gives_check):
@@ -71,7 +73,12 @@ if __name__ == "__main__":
             inside_opening_child = True
             print("child-search", depth, alpha, beta, "pv", int(node_type == search.PV),
                   "in-check", int(bool(position.st.checkersBB)), file=sys.stderr)
+        black_reply = trace_replies and position.st.ply == 1 and position.nodes == 57
+        if black_reply:
+            print("black-window", alpha, beta, file=sys.stderr)
         score = original_search(position, alpha, beta, depth, cut_node, node_type)
+        if black_reply:
+            print("black-return", score, "nodes", position.nodes, file=sys.stderr)
         if watch:
             inside_opening_child = False
             print("child-return", score, "nodes", position.nodes, file=sys.stderr)
@@ -99,7 +106,7 @@ if __name__ == "__main__":
         original_print_pv(position, depth, alpha, beta, final)
 
     search.search_node = trace_search
-    if "--opening-replies" in sys.argv:
+    if trace_replies:
         sys.argv.remove("--opening-replies")
         import movepick
         original_score_quiets = movepick.score_quiets
@@ -112,13 +119,48 @@ if __name__ == "__main__":
                           candidate.value, file=sys.stderr)
 
         movepick.score_quiets = trace_opening_replies
-    if trace_opening_child:
+        original_next_move = search.next_move
+        original_adjustment = search.to_corrected_static_eval
+
+        def trace_reply_picker(position, skip_quiets):
+            move = original_next_move(position, skip_quiets)
+            if position.st.ply == 1 and position.nodes in (57, 58):
+                name = uci_move(move, position.chess960) if move else "none"
+                print("black-candidate", name, "skip-quiets", int(skip_quiets), file=sys.stderr)
+                if name == "b7b6":
+                    # Read the three continuation entries used by shallow pruning.
+                    index = position.board[search.from_sq(move)] * 64 + search.to_sq(move)
+                    values = [position.stack[position.st_idx - back].history[index]
+                              for back in (1, 2, 4)]
+                    print("b6-history", *values, "grain", search.PIECE_TO_HISTORY_GRAIN,
+                          "depth", position.st.depth, file=sys.stderr)
+            return move
+
+        def trace_adjustment(evaluation, correction):
+            adjusted = original_adjustment(evaluation, correction)
+            if inside_a6_leaf:
+                print("a6-evaluation", evaluation, "correction", correction,
+                      "adjusted", adjusted, file=sys.stderr)
+            return adjusted
+
+        search.next_move = trace_reply_picker
+        search.to_corrected_static_eval = trace_adjustment
+
+    if trace_opening_child or trace_replies:
         original_qsearch = search.qsearch_node
 
         def trace_qsearch(position, alpha, beta, depth, node_type):
+            global inside_a6_leaf
+            watch_a6 = trace_replies and position.st.ply == 2 and position.nodes == 58
+            if watch_a6:
+                inside_a6_leaf = True
+                print("a6-window", alpha, beta, file=sys.stderr)
             if inside_opening_child:
                 print("child-quiescence", depth, alpha, beta, file=sys.stderr)
             score = original_qsearch(position, alpha, beta, depth, node_type)
+            if watch_a6:
+                inside_a6_leaf = False
+                print("a6-return", score, "nodes", position.nodes, file=sys.stderr)
             if inside_opening_child:
                 print("child-stand-pat", position.st.staticEval, file=sys.stderr)
             return score

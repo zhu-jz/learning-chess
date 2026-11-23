@@ -3413,6 +3413,50 @@ e2e4 again on its retry. Depth two still matches at 56 nodes. At depth
 three, C reports +63 cp at 1066 nodes and the reference reports +175 cp
 at 78 nodes.
 
+## Lesson 70 — Why Black returns after a6
+
+At nodes 57 and 58, both engines play e2e4 and a7a6. White now has a
+quiescence window of 155 to 195. The C engine evaluates the board at
++353. The reference starts with the same evaluation, adds a learned
+correction of 11, and stands pat at +364. Both values reach beta, so
+White can return immediately.
+
+Now look at the same result from Black's side. Black gets −364 for a6
+with a window of −195 to −155. That result is below alpha. Black still
+has a reason to look for a better reply. The reference does ask its
+move picker for another candidate.
+
+| What happens at Black's node | Nodes so far |
+| --- | ---: |
+| Play a7a6 and receive −364 | 58 |
+| Pick b7b6 as the second legal candidate | 58 |
+| Reject b7b6 using continuation history | 58 |
+| Ask the picker to skip further quiet moves and exhaust the list | 58 |
+
+Continuation history records how a reply has scored after particular
+earlier moves. The reference reads three entries for b6. Their values
+are 0, −1, and −1. Their weighted sum is `128 * (0 - 1 - 1) = -256`.
+At the remaining depth of one, the shallow quiet-move pruning threshold
+is zero. The negative sum lets search skip b6 before playing it.
+
+The move-count rule also takes effect on this second candidate. Black's
+static evaluation is classified as non-improving, giving a limit of
+`(3 + 1 * 1) / 2 = 2`. The picker has already delivered b6 when search
+sets the flag. Its **next** call skips quiet moves. Every remaining reply
+here is quiet, so Black returns −364 for the one move it searched.
+
+White receives +364 at the root and retries e2e4 at node 59. C spends
+that node playing b7b6. In a control run, letting just this b6 pass the
+reference's history test made it play b7b6 at node 59 as well.
+
+Rebuild the trace executable as in lesson 51 and run the comparison to
+see the two windows, the evaluation correction, and the difference
+between picking a candidate and playing it.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_opening.py build\trace-moves.exe
+```
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
