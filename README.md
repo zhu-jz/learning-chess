@@ -3114,6 +3114,53 @@ new inspector with the reference evaluator, run:
 .\.venv\Scripts\python.exe -B tests\compare_static_eval.py build\learning-chess.exe
 ```
 
+## Lesson 62 — Search the opening with NNUE
+
+Run `position startpos` followed by `go depth 1`. White plays a move,
+then Black's quiescence search evaluates the resulting position. After
+a3, Black can stand pat at +67, giving White −67. After e4, Black's
+stand-pat score is −182, giving White +182. The search keeps these
+values in reference units when it compares moves and widens windows.
+UCI converts the completed score with `182 * 100 / 208 = 87`.
+
+The first attempt starts with the window −19 to +19. When d3 reaches
++28, the search has enough evidence to stop the attempt. It tries d3
+first on the retry and widens the window. Both engines reach the same
+moves and scores in the same order through all four passes.
+
+| Window | Best move on this pass | Score in reference units | Moves played |
+| --- | --- | ---: | ---: |
+| −19 to 19 | d2d3 | 28 | 4 |
+| −19 to 47 | e2e3 | 90 | 2 |
+| −19 to 115 | d2d4 | 150 | 9 |
+| −19 to 183 | e2e4 | 182 | 20 |
+
+```text
+info depth 1 seldepth 1 score cp 87 nodes 35 pv e2e4
+bestmove e2e4
+```
+
+The normal engine uses the adjusted NNUE score both for stand pat and
+at the recursion limit. Optimism changes sign with the side to move.
+When a new iteration changes optimism, C clears the cached quiescence
+bounds because they were measured with the previous evaluation.
+The focused C search tests use material leaves to keep their cutoff
+examples reproducible. The UCI tests exercise the NNUE search.
+
+Rebuild the trace executable as in lesson 51. The opening comparison
+checks each attempt's window, each played move and its returned score,
+and the final UCI result.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_opening.py build\trace-moves.exe
+```
+
+At depth two, the first difference is already visible before a move is
+played. C centers its window on the last completed score, 182, and opens
+at 161 to 203. The reference centers on e4's running average, 121, and
+opens at 102 to 140. The depth-two reports both choose e4. C reports
++50 cp at 235 cumulative nodes, and the reference reports +87 cp at 56.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

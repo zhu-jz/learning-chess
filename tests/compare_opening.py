@@ -42,6 +42,7 @@ def check_report(output, score, nodes, move):
     if len(reports) != 1:
         raise AssertionError(f"Expected one depth-one UCI report: {output}")
     fields = reports[0]
+    assert fields[fields.index("seldepth") + 1] == "1"
     start = fields.index("score")
     assert fields[start:start + 3] == ["score", "cp", str(score)]
     assert int(fields[fields.index("nodes") + 1]) == nodes
@@ -57,30 +58,26 @@ def compare(engine):
                  position + "bench 1 1 1 current depth\n")
     c_attempts = read_attempts(ours.stderr)
     ref_attempts = read_attempts(theirs.stderr)
-    for label, attempts in [("C (cp)", c_attempts), ("Reference (internal units)", ref_attempts)]:
+    for label, attempts in [("C (internal units)", c_attempts), ("Reference (internal units)", ref_attempts)]:
         print(label)
         for alpha, beta, result, scores in attempts:
             print(f"  [{alpha}, {beta}] returned {result} after {len(scores)} moves")
             print("    " + "  ".join(f"{move} {score:+d}" for move, score in scores.items()))
 
-    if len(c_attempts) != 1:
-        raise AssertionError("Expected one C attempt. Use the build with -DTRACE_SEARCH_MOVES.")
-    alpha, beta, result, c_scores = c_attempts[0]
-    assert (alpha, beta, result) == (-9, 9, 0)
-    assert len(c_scores) == 20 and set(c_scores.values()) == {0}
-
     expected = [(-19, 19, 28, 4), (-19, 47, 90, 2), (-19, 115, 150, 9), (-19, 183, 182, 20)]
     assert [(a, b, r, len(scores)) for a, b, r, scores in ref_attempts] == expected
+    assert len(c_attempts) == len(ref_attempts), "Expected four C attempts. Use the trace build."
+    for ours_attempt, ref_attempt in zip(c_attempts, ref_attempts):
+        assert ours_attempt[:3] == ref_attempt[:3]
+        assert list(ours_attempt[3].items()) == list(ref_attempt[3].items())
     first = ref_attempts[0][3]
-    assert list(first) == list(c_scores)[:4]
     assert list(first.items()) == [("a2a3", -67), ("b2b3", -42), ("c2c3", -49), ("d2d3", 28)]
     for attempt, move in zip(ref_attempts, ["d2d3", "e2e3", "d2d4", "e2e4"]):
         alpha, beta, result, scores = attempt
         assert scores[move] == result == max(scores.values())
         if result >= beta:
             assert list(scores)[-1] == move
-    assert ref_attempts[-1][3].keys() == c_scores.keys()
-    check_report(ours.stdout, 0, 20, "a2a3")
+    check_report(ours.stdout, 87, 35, "e2e4")
     check_report(theirs.stdout, 87, 35, "e2e4")
 
 

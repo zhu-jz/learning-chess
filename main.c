@@ -45,8 +45,8 @@ struct Move {
    generous bound also accommodates study positions with unusual piece counts. */
 enum { MAX_MOVES = 64 * 64 * 4 };
 
-/* Even 64 queens score only 57600 with our teaching material values. */
-enum { MATE_SCORE = 100000, INFINITE_SCORE = 100001, MAX_SEARCH_DEPTH = 4 };
+/* Static NNUE scores stop at 31743. Leave room above them for mate distances. */
+enum { MATE_SCORE = 32000, INFINITE_SCORE = 32001, MAX_SEARCH_DEPTH = 4 };
 /* Quiescence can follow checks beyond the requested depth. Bound recursion
    even when a long sequence does not repeat a position. */
 enum { MAX_SEARCH_PLY = 64 };
@@ -88,6 +88,7 @@ struct SearchStats {
     unsigned long long nodes; /* Moves played by search during this go command. */
     int deepest_pv_ply;       /* Deepest positive-depth PV node this iteration. */
     struct QuiescenceTable *table;
+    int root_optimism;        /* Opposite sides use opposite signs. */
 };
 
 /* One row answers: after this particular move, which replies worked? */
@@ -347,7 +348,7 @@ static int piece_value(int piece)
 }
 
 /* Positive means a material advantage for the side whose turn it is. */
-static int evaluate(const struct Position *position)
+static int material_score(const struct Position *position)
 {
     int score = 0;
     for (int square = 0; square < 64; square++) {
@@ -458,7 +459,7 @@ static int adjusted_nnue_score(const struct Position *position, int raw, int opt
     /* Round the deduction toward zero before subtracting it. */
     score -= score * position->halfmove_clock / 256;
     /* The reference reserves higher magnitudes for tablebase and mate scores. */
-    const int limit = 32000 - 2 * 128 - 1;
+    const int limit = MATE_SCORE - 2 * 128 - 1;
     if (score > limit)
         return limit;
     if (score < -limit)
@@ -561,11 +562,31 @@ static int find_king(const struct Position *position, int color)
     return king_square;
 }
 
+static int position_raw_score(const struct Position *position)
+{
+    int side = position->side_to_move;
+    int ours[NNUE_WIDTH], theirs[NNUE_WIDTH];
+    build_nnue_accumulator(position, side, find_king(position, side), ours);
+    build_nnue_accumulator(position, 1 - side, find_king(position, 1 - side), theirs);
+    return nnue_raw_score(ours, theirs);
+}
+
+static int search_leaf_score(const struct Position *position, int optimism)
+{
+#ifdef TEST_MATERIAL_LEAVES
+    /* The focused search tests use predictable scores to exercise cutoffs. */
+    (void)optimism;
+    return material_score(position);
+#else
+    return adjusted_nnue_score(position, position_raw_score(position), optimism);
+#endif
+}
+
 static void read_eval_command(const struct Position *position)
 {
     char *argument = strtok(NULL, " \t\r");
     if (argument == NULL) {
-        printf("info string eval material cp %d\n", evaluate(position));
+        printf("info string eval material cp %d\n", material_score(position));
         return;
     }
     int show_inputs = strcmp(argument, "inputs") == 0;
@@ -608,10 +629,10 @@ static void read_eval_command(const struct Position *position)
         return;
     }
 
-    int values[2][NNUE_WIDTH];
-    build_nnue_accumulator(position, WHITE, white_king, values[WHITE]);
-    build_nnue_accumulator(position, BLACK, black_king, values[BLACK]);
     if (show_accumulators) {
+        int values[2][NNUE_WIDTH];
+        build_nnue_accumulator(position, WHITE, white_king, values[WHITE]);
+        build_nnue_accumulator(position, BLACK, black_king, values[BLACK]);
         for (int view = WHITE; view <= BLACK; view++) {
             printf("info string accumulator %s", view == WHITE ? "white" : "black");
             for (int column = 0; column < NNUE_WIDTH; column++)
@@ -620,8 +641,7 @@ static void read_eval_command(const struct Position *position)
         }
         return;
     }
-    int side = position->side_to_move;
-    int score = nnue_raw_score(values[side], values[1 - side]);
+    int score = position_raw_score(position);
     if (show_static)
         score = adjusted_nnue_score(position, score, optimism);
     printf("info string eval %s %d\n", argument, score);
@@ -1125,7 +1145,7 @@ static int move_priority(const struct Position *position, struct Move move)
     return priority;
 }
 
-/* A king has no material price in evaluate(), but comes last when we
+/* A king has no material price, but comes last when we
    choose between attackers. */
 static int attacker_value(int piece)
 {
@@ -1765,7 +1785,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
 
     /* Check for terminal positions even at depth zero. Otherwise a mate on
-       the last searched move would be mistaken for a material score. */
+       the last searched move would be mistaken for a static evaluation. */
     if (count == 0) {
         result->score = 0;
         if (is_in_check(position, position->side_to_move) == 1)
@@ -1781,10 +1801,12 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         free(moves);
         return 1;
     }
-    /* Terminal results above take priority over this emergency limit.
-       At the limit, material is only an approximation, even when in check. */
+    int optimism = stats->root_optimism;
+    if (ply % 2 == 1)
+        optimism = -optimism;
+    /* Terminal results above take priority over this emergency limit. */
     if (ply >= MAX_SEARCH_PLY) {
-        result->score = evaluate(position);
+        result->score = search_leaf_score(position, optimism);
         free(moves);
         return 1;
     }
@@ -1819,9 +1841,9 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     result->score = -INFINITE_SCORE;
     int in_check = is_in_check(position, position->side_to_move);
     if (depth == 0 && !in_check) {
-        /* Stand pat: use material as our baseline while considering captures
+        /* Stand pat: use static evaluation as our baseline while considering captures
            and promotions. This is a search assumption, not a legal pass. */
-        result->score = evaluate(position);
+        result->score = search_leaf_score(position, optimism);
         if (result->score >= beta) {
             free(moves);
             return 1;
@@ -1999,7 +2021,7 @@ static void print_search_info(int depth, const struct SearchResult *result,
             moves_to_mate = -moves_to_mate;
         printf("mate %d", moves_to_mate);
     } else {
-        printf("cp %d", score);
+        printf("cp %d", score * 100 / 208);
     }
     printf(" nodes %llu", stats->nodes);
     if (result->pv_length > 0) {
@@ -2144,21 +2166,25 @@ static int search_iteration(const struct Position *position, int depth,
                             struct MoveHints *hints,
                             struct SearchStats *stats, struct SearchResult *result)
 {
-    /* Start the first depth around an even score. The reference's 19-unit
-       margin is about 9 centipawns (208 reference units per pawn). */
+    /* This engine starts from the previous completed score, or zero at depth one. */
     int estimate = 0;
-    int margin = 9;
     const struct Move *preferred = NULL;
-    struct Move first;
+    struct Move preferred_move;
     if (previous != NULL) {
-        /* Fifty centipawns is half a pawn in our material evaluation. */
         estimate = previous->score;
-        margin = 50;
         if (previous->pv_length > 0)
             preferred = &previous->pv[0];
-    } else if (first_root_move(position, &first))
-        preferred = &first;
+    } else if (first_root_move(position, &preferred_move))
+        preferred = &preferred_move;
 
+    int optimism = 137 * estimate / (abs(estimate) + 185);
+    if (stats->table != NULL && optimism != stats->root_optimism) {
+        /* Bounds saved with a different static evaluation cannot prove a cutoff. */
+        stats->table->count = 0;
+        stats->table->next = 0;
+    }
+    stats->root_optimism = optimism;
+    int margin = 19 + estimate * estimate / 16023;
     int alpha = estimate - margin;
     int beta = estimate + margin;
     if (alpha < -INFINITE_SCORE)
@@ -2177,8 +2203,6 @@ static int search_iteration(const struct Position *position, int depth,
         fprintf(stderr, "root-window %d %d %d %d nodes %llu\n",
                 depth, alpha, beta, attempt.score, stats->nodes);
 #endif
-        if (previous == NULL)
-            preferred = NULL; /* The generated preference starts the first attempt. */
         if (attempt.score <= alpha) {
             /* The score is an upper bound. Keep the old midpoint as beta. */
             beta = (alpha + beta) / 2;
@@ -2187,6 +2211,10 @@ static int search_iteration(const struct Position *position, int depth,
                 alpha = -INFINITE_SCORE;
         } else if (attempt.score >= beta) {
             /* The score is a lower bound. Leave room above it. */
+            if (attempt.pv_length > 0) {
+                preferred_move = attempt.pv[0];
+                preferred = &preferred_move;
+            }
             beta = attempt.score + margin;
             if (beta > INFINITE_SCORE)
                 beta = INFINITE_SCORE;
@@ -2194,8 +2222,7 @@ static int search_iteration(const struct Position *position, int depth,
             *result = attempt;
             return 1;
         }
-        /* For the next failure, grow by a quarter plus one centipawn. */
-        margin += margin / 4 + 1;
+        margin += margin / 4 + 2;
     }
 }
 
@@ -2230,7 +2257,7 @@ static void read_go_command(const struct Position *position, const struct Positi
     static struct QuiescenceTable table;
     table.count = 0;
     table.next = 0;
-    struct SearchStats stats = { 0, 0, &table };
+    struct SearchStats stats = { 0, 0, &table, 0 };
     struct SearchResult result;
     for (int current_depth = 1; current_depth <= depth; current_depth++) {
         /* Reuse only the last completed iteration of this go command. */

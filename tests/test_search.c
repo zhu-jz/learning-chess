@@ -1,8 +1,10 @@
 /* Include the engine in this test program so we can start directly at the
-   quiescence horizon or recursion limit. Only its entry point is renamed.
+   quiescence horizon or recursion limit. Material leaves give these fixtures
+   controlled scores. The UCI tests exercise the normal NNUE search.
    Earlier checks pass NULL for move hints to isolate their original mechanism;
    the ordering checks below use real tables, as every UCI search does. */
 #define main uci_main
+#define TEST_MATERIAL_LEAVES
 #include "../main.c"
 #undef main
 #include <assert.h>
@@ -442,7 +444,7 @@ static void expect_queen_check_nodes(struct Position *position, int ply, struct 
                                     struct QuiescenceTable *table, int alpha, int beta,
                                     unsigned long long expected_nodes)
 {
-    struct SearchStats stats = { 0, 0, table };
+    struct SearchStats stats = { 0, 0, table, 0 };
     struct SearchResult result;
     int success = negamax(position, 0, ply, PV_NODE, alpha, beta, -1, NULL, history, NULL, &stats, &result);
     assert(success && result.score == -900 && stats.nodes == expected_nodes);
@@ -498,7 +500,7 @@ static void test_aspiration_windows(void)
     history.count = 0;
     remember_position(&history, &position);
     prepare_repetition_history(&history);
-    struct SearchStats stats = { 7, MAX_SEARCH_PLY, NULL };
+    struct SearchStats stats = { 7, MAX_SEARCH_PLY, NULL, 0 };
     struct SearchResult result;
     int success = search_iteration(&position, 1, NULL, &history, NULL, &stats, &result);
     assert(success && result.score == 0 && stats.nodes == 7 + 23);
@@ -510,7 +512,8 @@ static void test_aspiration_windows(void)
     struct Move preferred = { 0, 9, EMPTY, -1, -1, -1 }; /* a1b2 */
     previous.pv[0] = preferred;
     int estimates[] = { 0, 50, -50, 900, -900, MATE_SCORE, -MATE_SCORE };
-    unsigned long long expected_nodes[] = { 23, 46, 24, 46, 24, 46, 24 };
+    /* Near mate the squared estimate opens the window wide enough for zero. */
+    unsigned long long expected_nodes[] = { 23, 46, 24, 46, 24, 23, 23 };
     for (int i = 0; i < 7; i++) {
         previous.score = estimates[i];
         stats.nodes = 7;
