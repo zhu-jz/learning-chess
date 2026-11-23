@@ -1251,7 +1251,7 @@ class UciTests(unittest.TestCase):
 
     def test_start_position_search_and_preservation(self):
         for depth, score, best, nodes in [(1, 87, "e2e4", 35), (2, 87, "e2e4", 56),
-                                          (3, 63, "e2e4", 1078), (4, 62, "e2e4", 2166)]:
+                                          (3, 63, "e2e4", 1066), (4, 62, "e2e4", 2163)]:
             self.expect_search(depth, "cp", score, best, nodes)
             self.expect_position(START_POSITION)
         self.send("quit\n")
@@ -1262,8 +1262,8 @@ class UciTests(unittest.TestCase):
         for depth, seldepth, score, nodes, pv in [
                 (1, 1, 87, 35, ["e2e4"]),
                 (2, 2, 87, 56, ["e2e4"]),
-                (3, 3, 63, 1078, ["e2e4", "d7d5"]),
-                (4, 3, 62, 2166, ["e2e4", "d7d5"])]:
+                (3, 3, 63, 1066, ["e2e4", "d7d5"]),
+                (4, 3, 62, 2163, ["e2e4", "d7d5"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), ("cp", score, nodes, pv))
         self.expect("bestmove e2e4")
         self.expect_position(START_POSITION)
@@ -1278,7 +1278,7 @@ class UciTests(unittest.TestCase):
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\ngo depth 3\n")
         self.expect("info depth 1 seldepth 1 score cp 210 nodes 39 pv d1f1", timeout=60)
         self.expect("info depth 2 seldepth 2 score cp 210 nodes 72 pv d1f1", timeout=60)
-        self.expect("info depth 3 seldepth 2 score cp 212 nodes 361 pv d1f1 h8g7", timeout=60)
+        self.expect("info depth 3 seldepth 2 score cp 212 nodes 355 pv d1f1 h8g7", timeout=60)
         self.expect("bestmove d1f1")
         self.send("position fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1\ngo depth 3\n")
         self.expect("info depth 1 seldepth 1 score cp -961 nodes 2 pv h8h7", timeout=60)
@@ -1330,9 +1330,9 @@ class UciTests(unittest.TestCase):
     def test_root_preference_resets_with_each_go(self):
         # Depth three prefers a king move. A fresh depth one promotes immediately.
         self.send("position fen 7k/4P3/8/8/8/8/8/7K w - - 0 1\n")
-        self.expect_search(3, "cp", 817, "h1g2", nodes=149)
+        self.expect_search(3, "cp", 817, "h1g2", nodes=148)
         self.expect_search(1, "cp", 789, "e7e8q", nodes=13)
-        self.expect_search(3, "cp", 817, "h1g2", nodes=149)
+        self.expect_search(3, "cp", 817, "h1g2", nodes=148)
         self.expect_state({"h1": "K", "e7": "P", "h8": "k"})
         self.send("quit\n")
         self.expect_exit()
@@ -1360,7 +1360,7 @@ class UciTests(unittest.TestCase):
         # Populate different killer and history hints in a tactical search,
         # then return to startpos. Every iteration must match the fresh search.
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
-        self.expect_search(3, "cp", 212, "d1f1", nodes=361)
+        self.expect_search(3, "cp", 212, "d1f1", nodes=355)
         self.send("position startpos\ngo depth 4\n")
         self.assertEqual([self.read_search_info(depth) for depth in range(1, 5)], first)
         self.expect("bestmove e2e4")
@@ -1488,7 +1488,7 @@ class UciTests(unittest.TestCase):
         # Bxc6 no longer appears to win a whole knight at depth one.
         self.send("position startpos moves e2e4 e7e5 g1f3 b8c6 f1b5 a7a6\n")
         self.expect_search(1, "cp", 91, "b5c6", nodes=57)
-        self.expect_search(2, "cp", 91, "b5c6", nodes=252)
+        self.expect_search(2, "cp", 91, "b5c6", nodes=219)
         self.send("position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\n")
         self.expect_search(3, "cp", 57, "e2a6", nodes=4089)
         self.send("quit\n")

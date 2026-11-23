@@ -116,6 +116,19 @@ def compare(engine):
     check_report(ours.stdout, 87, 56, "e2e4", depth=2)
     print("Both searches finish depth two at 56 nodes with the same move order and scores.")
 
+    ours = run([engine], position + "go depth 3\n")
+    theirs = run([sys.executable, "-B", trace, "--moves", "--opening-replies"],
+                 position + "bench 1 1 3 current depth\n")
+    candidates = [line.split()[1:] for line in theirs.stderr.splitlines()
+                  if line.startswith("quiet-score ")]
+    replies = [f"{file}7{file}{rank}" for rank in "65" for file in "abcdefgh"]
+    replies += ["b8a6", "b8c6", "g8f6", "g8h6"]
+    assert candidates == [[move, "-384"] for move in replies]
+    for output in (ours.stderr, theirs.stderr):
+        plays = [line for line in output.splitlines() if line.startswith("play ")]
+        assert plays[56:58] == ["play 57 ply 0 e2e4", "play 58 ply 1 a7a6"]
+    print("Black's 20 quiet replies tie in the reference. Both engines play a7a6 at node 58.")
+
 
 def check_opening_child(engine, ours, theirs):
     # A table hit can supply an evaluation even when it has no move.

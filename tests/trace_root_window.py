@@ -99,6 +99,19 @@ if __name__ == "__main__":
         original_print_pv(position, depth, alpha, beta, final)
 
     search.search_node = trace_search
+    if "--opening-replies" in sys.argv:
+        sys.argv.remove("--opening-replies")
+        import movepick
+        original_score_quiets = movepick.score_quiets
+
+        def trace_opening_replies(position):
+            original_score_quiets(position)
+            if position.nodes == 57 and position.st.ply == 1:
+                for candidate in position.st.moves:
+                    print("quiet-score", uci_move(candidate.move, position.chess960),
+                          candidate.value, file=sys.stderr)
+
+        movepick.score_quiets = trace_opening_replies
     if trace_opening_child:
         original_qsearch = search.qsearch_node
 

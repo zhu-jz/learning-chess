@@ -411,7 +411,7 @@ static void test_first_root_cutoff(void)
     clear_move_hints(&hints);
     update_quiet_history(&hints, WHITE, moves[0], 1);
     struct Move pair[] = { queen_move, moves[0] };
-    order_quiet_moves(&root, pair, 2, &hints, NULL, NULL, 0);
+    order_quiet_moves(&root, pair, 2, &hints, NULL, NULL);
     expect_same_move(pair[0], moves[0]);
 }
 
@@ -1050,10 +1050,10 @@ static void test_quiet_escape_bonus(void)
     /* 112 history points are worth 14336; 113 are worth 14464.
        The escape bonus falls between them and is not a forced priority. */
     hints.quiet_history[WHITE][b3.from][b3.to] = 112;
-    order_quiet_moves(&position, moves, 2, &hints, NULL, NULL, 1);
+    order_quiet_moves(&position, moves, 2, &hints, NULL, NULL);
     expect_same_move(moves[0], f3);
     hints.quiet_history[WHITE][b3.from][b3.to] = 113;
-    order_quiet_moves(&position, moves, 2, &hints, NULL, NULL, 1);
+    order_quiet_moves(&position, moves, 2, &hints, NULL, NULL);
     expect_same_move(moves[0], b3);
 
     assert(escape_bonus(BLACK_QUEEN, ROOK_THREAT, NO_THREAT) == 51700);
@@ -1338,25 +1338,23 @@ static void test_quiet_history(void)
     update_quiet_history(&hints, WHITE, tie_a, 4);
     hints.quiet_history[WHITE][0][16] = HISTORY_LIMIT; /* Illegal a1a3. */
     struct Move *moves = malloc(MAX_MOVES * sizeof(struct Move));
-    struct Move *original = malloc(MAX_MOVES * sizeof(struct Move));
-    assert(moves != NULL && original != NULL);
+    assert(moves != NULL);
     int count = generate_moves(&position, moves);
     assert(count > 4);
     order_moves(&position, moves, count, NULL);
-    for (int i = 0; i < count; i++)
-        original[i] = moves[i];
-    order_quiet_moves(&position, moves, count, &hints, NULL, NULL, 1);
+    order_quiet_moves(&position, moves, count, &hints, NULL, NULL);
     expect_same_move(moves[0], capture);
     expect_same_move(moves[1], best_quiet);
     expect_same_move(moves[2], tie_a);
     expect_same_move(moves[3], tie_b);
-    int next = 4;
-    for (int i = 1; i < count; i++) {
-        if (!same_move(original[i], best_quiet) && !same_move(original[i], tie_a)
-            && !same_move(original[i], tie_b))
-            expect_same_move(moves[next++], original[i]);
-    }
-    assert(next == count);
+    /* Unscored queen moves precede the remaining king move. */
+    const char *remaining[] = {
+        "d1c1", "d1e1", "d1f1", "d1g1", "d1h1", "d1c2", "d1d2", "d1e2",
+        "d1b3", "d1d3", "d1f3", "d1a4", "d1d4", "d1g4", "d1h5", "a1b2"
+    };
+    assert(count == 4 + (int)(sizeof remaining / sizeof remaining[0]));
+    for (int i = 4; i < count; i++)
+        expect_same_move(moves[i], legal_move_named(position, remaining[i - 4]));
     remember_killer(&hints, 0, tie_b);
     order_quiet_replies(&position, moves, count, hints.killers[0], NULL);
     expect_same_move(moves[0], capture);
@@ -1367,8 +1365,7 @@ static void test_quiet_history(void)
     expect_same_move(moves[1], capture);
     expect_same_move(moves[2], tie_b);
     expect_same_move(moves[3], best_quiet);
-    order_quiet_moves(&position, moves, 0, &hints, NULL, NULL, 1);
-    free(original);
+    order_quiet_moves(&position, moves, 0, &hints, NULL, NULL);
     free(moves);
 
     /* Castling earns quiet credit using the king's starting and ending squares. */
@@ -1438,9 +1435,9 @@ static void test_history_penalties(void)
     int count = generate_moves(&position, moves);
     assert(count == 20);
     order_moves(&position, moves, count, NULL);
-    order_quiet_moves(&position, moves, count, &hints, NULL, NULL, 1);
+    order_quiet_moves(&position, moves, count, &hints, NULL, NULL);
     expect_same_move(moves[0], pawn);
-    expect_same_move(moves[1], legal_move_named(position, "g1f3"));
+    expect_same_move(moves[1], legal_move_named(position, "a2a3"));
     expect_same_move(moves[count - 2], a);
     expect_same_move(moves[count - 1], b);
     free(moves);
@@ -1610,7 +1607,7 @@ int main(void)
     stats.nodes = 0;
     stats.deepest_pv_ply = 0;
     int success = negamax(&position, 4, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE, -1, NULL, NULL, NULL, &stats, &result);
-    assert(success && result.pv_length == 4 && stats.nodes == 1876);
+    assert(success && result.pv_length == 4 && stats.nodes == 1599);
     check_pv(position, result, 0);
     stats.nodes = 0;
     stats.deepest_pv_ply = 0;
@@ -1644,13 +1641,13 @@ int main(void)
     expect_move(result, "e2e4");
     char reply[6];
     move_to_string(result.pv[1], reply);
-    assert(strcmp(reply, "a7a5") == 0);
+    assert(strcmp(reply, "a7a6") == 0);
     check_pv(position, result, 0);
     stats.nodes = 0;
     stats.deepest_pv_ply = 0;
     success = negamax(&position, 2, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                       -1, NULL, NULL, NULL, &stats, &result);
-    assert(success && result.score == 0 && stats.nodes == 61);
+    assert(success && result.score == 0 && stats.nodes == 63);
     expect_move(result, "a2a3");
 
     /* Below the root, 100 halfmoves is a draw even when material is unequal.

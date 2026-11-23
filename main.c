@@ -1667,13 +1667,13 @@ static int ordinary_quiet_score(const struct Position *position, struct Move mov
     return 128 * history + escape_bonus(position->board[move.from], threats[move.from], threats[move.to]);
 }
 
-static int earlier_root_move(const struct Position *position, struct Move a, struct Move b);
+static int earlier_generated_move(const struct Position *position, struct Move a, struct Move b);
 
 /* Sort only the quiet suffix, after material ordering has separated it
    from captures and promotions. Use the board before any candidate moves. */
 static void order_quiet_moves(const struct Position *position, struct Move moves[], int count,
                               const struct MoveHints *hints, const struct ReplyHistory *replies,
-                              const struct ReplyHistory *two_plies_back, int ply)
+                              const struct ReplyHistory *two_plies_back)
 {
     int first_quiet = 0;
     while (first_quiet < count && !is_quiet_move(position, moves[first_quiet]))
@@ -1691,8 +1691,8 @@ static void order_quiet_moves(const struct Position *position, struct Move moves
             int before_score = ordinary_quiet_score(position, before, hints, replies, two_plies_back, threats);
             if (before_score > score)
                 break;
-            /* At the root, resolve ties in the reference's generation order. */
-            if (before_score == score && (ply != 0 || !earlier_root_move(position, move, before)))
+            /* Equal scores keep the order in which the reference generates quiets. */
+            if (before_score == score && !earlier_generated_move(position, move, before))
                 break;
             moves[j] = before;
             j--;
@@ -1972,7 +1972,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     } else {
         order_moves(position, moves, count, hints);
         if (depth > 0) {
-            order_quiet_moves(position, moves, count, hints, replies, two_plies_back, ply);
+            order_quiet_moves(position, moves, count, hints, replies, two_plies_back);
             if (hints != NULL) {
                 order_quiet_replies(position, moves, count, hints->killers[ply], countermove);
             }
@@ -2150,7 +2150,7 @@ static void print_search_info(int depth, const struct SearchResult *result,
 /* Pawn moves come in batches before knights, bishops, rooks, queens and kings.
    Within each pawn batch a fixed step puts origins and destinations in the
    same square order. En passant uses the origin to distinguish two capturers. */
-static int root_move_group(const struct Position *position, struct Move move)
+static int generation_group(const struct Position *position, struct Move move)
 {
     enum { SINGLE, DOUBLE, PROMOTE_RIGHT, PROMOTE_LEFT, PROMOTE_FORWARD,
            CAPTURE_RIGHT, CAPTURE_LEFT, EN_PASSANT, PIECES, CASTLE = PIECES + WHITE_KING + 1 };
@@ -2180,10 +2180,10 @@ static int root_move_group(const struct Position *position, struct Move move)
     return CAPTURE_LEFT;
 }
 
-static int earlier_root_move(const struct Position *position, struct Move a, struct Move b)
+static int earlier_generated_move(const struct Position *position, struct Move a, struct Move b)
 {
-    int group_a = root_move_group(position, a);
-    int group_b = root_move_group(position, b);
+    int group_a = generation_group(position, a);
+    int group_b = generation_group(position, b);
     if (group_a != group_b)
         return group_a < group_b;
     if (a.from != b.from)
@@ -2244,7 +2244,7 @@ static int first_root_move(const struct Position *position, struct Move *first)
             }
         }
         moves[candidates] = move;
-        if (earliest < 0 || earlier_root_move(position, move, moves[earliest]))
+        if (earliest < 0 || earlier_generated_move(position, move, moves[earliest]))
             earliest = candidates;
         candidates++;
     }
@@ -2259,7 +2259,7 @@ static int first_root_move(const struct Position *position, struct Move *first)
     int last = -1;
     for (int i = 0; i < candidates; i++) {
         if (move_keeps_king_safe(position, moves[i])
-            && (last < 0 || earlier_root_move(position, moves[last], moves[i])))
+            && (last < 0 || earlier_generated_move(position, moves[last], moves[i])))
             last = i;
     }
     if (last < 0)

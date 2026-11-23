@@ -3380,6 +3380,39 @@ iterations, rebuild the trace executable as in lesson 51 and run
 At depth three both engines start with e2e4 at node 57. The next move
 differs. C tries a7a5 at node 58 and the reference tries a7a6.
 
+## Lesson 69 — Break ties between quiet replies
+
+At depth three, both engines play e2e4 at node 57. Why did C then try
+a7a5 while the reference tried a7a6? There are 20 legal replies, all
+quiet. The reference assigns every reply the same ordering score, −384.
+C also has a tie across all 20 replies, at zero. Within each engine,
+the order of generation decides which move comes first.
+
+| | First four candidates before quiet sorting |
+| --- | --- |
+| C board scan | a7a5, a7a6, b7b5, b7b6 |
+| Reference pawn batches | a7a6, b7b6, c7c6, d7d6 |
+
+The reference generates all eight single pawn pushes, then all eight
+double pushes, then the four knight moves. We already described that
+order in C for root moves. The quiet-move sort now uses the same
+comparison below the root whenever two scores tie. A higher history
+score can still bring a later candidate to the front.
+
+Rebuild the trace executable as in lesson 51 and run the opening
+comparison. It reads all 20 scores from the reference move picker and
+checks that both engines play a7a6 at node 58.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_opening.py build\trace-moves.exe
+```
+
+At node 59, C tries Black's next reply, b7b6. The reference has already
+returned +364 to White, above the root window of 155 to 195, and plays
+e2e4 again on its retry. Depth two still matches at 56 nodes. At depth
+three, C reports +63 cp at 1066 nodes and the reference reports +175 cp
+at 78 nodes.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
