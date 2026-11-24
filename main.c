@@ -1901,9 +1901,130 @@ static int search_static_eval(const struct Position *position, int optimism,
     return score;
 }
 
+/* Both searches count a move when they commit to searching its child.
+   The caller removes the history entry when the child returns. */
+static int enter_search_child(const struct Position *position, struct Move move,
+                              const struct Position *child, int ply,
+                              struct PositionHistory *history, struct MoveHints *hints,
+                              struct SearchStats *stats)
+{
+    if (stats->nodes == ULLONG_MAX)
+        return 0;
+    stats->nodes++;
+#ifdef TRACE_SEARCH_MOVES
+    char text[6];
+    move_to_string(move, text);
+    fprintf(stderr, "play %llu ply %d %s\n", stats->nodes, ply, text);
+#endif
+    if (history != NULL) {
+        history->positions[history->count] = *child;
+        history->can_repeat[history->count] = 1;
+        history->count++;
+    }
+    if (hints != NULL) {
+        int mover = position->board[move.from];
+        hints->replies_at_ply[ply + 1] = &hints->continuation[mover][history_destination(move)];
+    }
+    return 1;
+}
+
+static void keep_best_line(struct SearchResult *result, struct Move move,
+                           int score, const struct SearchResult *reply)
+{
+    if (score <= result->score)
+        return;
+    result->score = score;
+    result->pv[0] = move;
+    for (int i = 0; i < reply->pv_length; i++)
+        result->pv[i + 1] = reply->pv[i];
+    result->pv_length = 1 + reply->pv_length;
+}
+
+static int negamax(const struct Position *position, int depth, int ply, int node_type,
+                   int alpha, int beta,
+                   int previous_to, const struct Move *preferred,
+                   struct PositionHistory *history,
+                   struct MoveHints *hints,
+                   struct SearchStats *stats, struct SearchResult *result);
+
+/* The common node entry has already checked for mate, draws and the ply limit.
+   It owns the legal move list for this position until quiescence returns. */
+static int quiescence(const struct Position *position, struct Move moves[], int count,
+                      int ply, int alpha, int beta, int in_check, int static_eval,
+                      int previous_to, const struct Move *preferred,
+                      struct PositionHistory *history, struct MoveHints *hints,
+                      struct SearchStats *stats, struct SearchResult *result)
+{
+    result->score = -INFINITE_SCORE;
+    if (!in_check) {
+        /* Stand pat. The static score is the baseline a capture or
+           promotion must improve. A player in check has to find an escape. */
+        result->score = static_eval;
+#ifdef TRACE_SEARCH_MOVES
+        /* Trace the horizon after a root move and its reply. */
+        if (ply == 2)
+            fprintf(stderr, "reply-stand-pat %d window %d %d nodes %llu\n",
+                    static_eval, alpha, beta, stats->nodes);
+#endif
+        if (result->score >= beta)
+            return 1;
+        if (result->score > alpha)
+            alpha = result->score;
+    }
+
+    struct ReplyHistory *replies = NULL;
+    if (hints != NULL) {
+        if (previous_to < 0)
+            hints->replies_at_ply[ply] = NULL;
+        replies = hints->replies_at_ply[ply];
+    }
+    if (in_check)
+        order_evasions(position, moves, count, hints, replies);
+    else
+        order_moves(position, moves, count, hints);
+    search_move_first(moves, count, preferred);
+    int starting_alpha = alpha;
+    for (int i = 0; i < count; i++) {
+        struct Move move = moves[i];
+        if (!in_check && is_quiet_move(position, move))
+            continue;
+        struct Position child = *position;
+        if (!apply_move(&child, move)
+            || !enter_search_child(position, move, &child, ply, history, hints, stats))
+            return 0;
+        struct SearchResult reply;
+        /* Depth stays zero. The child gets the same terminal checks and
+           then its own chance to stand pat, recapture, promote or evade. */
+        int success = negamax(&child, 0, ply + 1, SCOUT_NODE, -beta, -alpha,
+                              move.to, NULL, history, hints, stats, &reply);
+        if (history != NULL)
+            history->count--;
+        if (!success)
+            return 0;
+        int score = -reply.score;
+#ifdef TRACE_SEARCH_MOVES
+        if (ply == 0) {
+            char text[6];
+            move_to_string(move, text);
+            fprintf(stderr, "root-score %s %d\n", text, score);
+        }
+#endif
+        keep_best_line(result, move, score, &reply);
+        if (score > alpha)
+            alpha = score;
+        if (alpha >= beta)
+            break;
+    }
+    if (stats->table != NULL && history != NULL)
+        save_quiescence_bound(stats->table, position, ply, history, result->score, beta);
+    if (stats->table != NULL && alpha > starting_alpha)
+        save_table_move(stats->table, position, result->pv[0]);
+    return 1;
+}
+
 /* Scores belong to the side to move. Alpha is the threshold to improve;
    beta is the threshold where the caller can reject this branch.
-   At depth zero, the same recursion becomes a quiescence search. */
+   Both searches enter here for terminal checks and a fresh legal move list. */
 static int negamax(const struct Position *position, int depth, int ply, int node_type,
                    int alpha, int beta,
                    int previous_to, const struct Move *preferred,
@@ -1988,16 +2109,12 @@ static int negamax(const struct Position *position, int depth, int ply, int node
                 ply, depth + 1, depth, stats->nodes);
 #endif
     }
-    struct QuiescenceTable *table = NULL;
-    if (depth == 0 && history != NULL)
-        table = stats->table;
     /* A reduced PV visit still builds its line, even in a narrow window. */
-    if (table != NULL && narrow_horizon
-        && quiescence_cutoff(table, position, ply, history, alpha, beta, &result->score)) {
+    if (narrow_horizon && history != NULL && stats->table != NULL
+        && quiescence_cutoff(stats->table, position, ply, history, alpha, beta, &result->score)) {
         free(moves);
         return 1;
     }
-    result->score = -INFINITE_SCORE;
     /* A missing earlier turn ranks above every evaluation. When in check,
        carry the last evaluation for this side forward, as the reference does. */
     int earlier_eval = ply >= 2 ? stats->static_eval_at_ply[ply - 2] : INFINITE_SCORE;
@@ -2006,26 +2123,16 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     if (!in_check)
         static_eval = search_static_eval(position, optimism, stats);
     stats->static_eval_at_ply[ply] = static_eval;
-    if (depth == 0 && !in_check) {
-        /* Stand pat: use static evaluation as our baseline while considering captures
-           and promotions. This is a search assumption, not a legal pass. */
-        result->score = static_eval;
-#ifdef TRACE_SEARCH_MOVES
-        /* Trace the horizon after a root move and its reply. */
-        if (ply == 2)
-            fprintf(stderr, "reply-stand-pat %d window %d %d nodes %llu\n",
-                    static_eval, alpha, beta, stats->nodes);
-#endif
-        if (result->score >= beta) {
-            free(moves);
-            return 1;
-        }
-        if (result->score > alpha)
-            alpha = result->score;
+    if (depth == 0) {
+        int success = quiescence(position, moves, count, ply, alpha, beta, in_check, static_eval,
+                                 previous_to, preferred, history, hints, stats, result);
+        free(moves);
+        return success;
     }
 
+    result->score = -INFINITE_SCORE;
     struct Move *countermove = NULL;
-    if (depth > 0 && hints != NULL && previous_to >= 0) {
+    if (hints != NULL && previous_to >= 0) {
         int piece = position->board[previous_to];
         countermove = &hints->countermove[piece][previous_to];
     }
@@ -2049,18 +2156,15 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         order_evasions(position, moves, count, hints, replies);
     } else {
         order_moves(position, moves, count, hints);
-        if (depth > 0) {
-            order_quiet_moves(position, moves, count, hints, replies, two_plies_back);
-            if (hints != NULL) {
-                order_quiet_replies(position, moves, count, hints->killers[ply], countermove);
-            }
-            defer_losing_captures(position, moves, count, hints);
-        }
+        order_quiet_moves(position, moves, count, hints, replies, two_plies_back);
+        if (hints != NULL)
+            order_quiet_replies(position, moves, count, hints->killers[ply], countermove);
+        defer_losing_captures(position, moves, count, hints);
     }
     search_move_first(moves, count, preferred);
     int move_limit = 0;
     int ordinary_start = count;
-    int can_prune = depth > 0 && ply > 0 && has_non_pawn_material(position);
+    int can_prune = ply > 0 && has_non_pawn_material(position);
     if (can_prune && !in_check) {
         move_limit = 3 + depth * depth;
         if (static_eval <= earlier_eval)
@@ -2074,10 +2178,6 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     int failed_count = 0;
     int searched_count = 0;
     for (int i = 0; i < count; i++) {
-        /* Quiescence considers all evasions in check. Otherwise it
-           considers only captures and promotions. */
-        if (depth == 0 && !in_check && is_quiet_move(position, moves[i]))
-            continue;
         if (move_limit && i + 1 >= move_limit && result->score > TABLEBASE_LOSS) {
             int keep = skip_later_quiets(position, moves, count, i, ordinary_start);
 #ifdef TRACE_SEARCH_MOVES
@@ -2089,9 +2189,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         }
         struct Position child = *position;
         struct SearchResult reply;
-        int child_depth = depth;
-        if (child_depth > 0)
-            child_depth--;
+        int child_depth = depth - 1;
         if (!apply_move(&child, moves[i])) {
             free(moves);
             return 0;
@@ -2116,31 +2214,12 @@ static int negamax(const struct Position *position, int depth, int ply, int node
                 continue;
             }
         }
-        /* Count the move once. A full-window re-search below reuses this child. */
-        if (stats->nodes == ULLONG_MAX) {
+        if (!enter_search_child(position, moves[i], &child, ply, history, hints, stats)) {
             free(moves);
             return 0;
         }
-        stats->nodes++;
-#ifdef TRACE_SEARCH_MOVES
-        char played[6];
-        move_to_string(moves[i], played);
-        fprintf(stderr, "play %llu ply %d %s\n", stats->nodes, ply, played);
-#endif
-        if (history != NULL) {
-            history->positions[history->count] = child;
-            /* Positions reached inside search may end a cycle on return. */
-            history->can_repeat[history->count] = 1;
-            history->count++;
-        }
-        /* Keep the same child and history entry for both searches. */
-        if (hints != NULL) {
-            int mover = position->board[moves[i].from]; /* A promoting pawn is still a pawn here. */
-            int to = history_destination(moves[i]);
-            hints->replies_at_ply[ply + 1] = &hints->continuation[mover][to];
-        }
         int success;
-        if (depth > 0 && i > 0 && beta > alpha + 1) {
+        if (i > 0 && beta > alpha + 1) {
             /* Later moves first ask only whether they can beat alpha.
                With integer scores, no score lies between alpha and alpha+1.
                Changing sides negates and reverses these window ends. */
@@ -2152,8 +2231,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
                 success = negamax(&child, child_depth, ply + 1, node_type, -beta, -alpha,
                                   moves[i].to, NULL, history, hints, stats, &reply);
         } else {
-            /* The first move uses the whole available window. Quiescence
-               and windows already one point wide keep ordinary alpha-beta. */
+            /* The first move uses the whole available window. */
             int child_type = i == 0 ? node_type : SCOUT_NODE;
             success = negamax(&child, child_depth, ply + 1, child_type, -beta, -alpha,
                               moves[i].to, NULL, history, hints, stats, &reply);
@@ -2166,41 +2244,31 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             return 0;
         }
         int score = -reply.score;
-        if (ply == 0 && depth > 0) {
+        if (ply == 0) {
             /* A scout and its re-search produce one result for this move. */
             struct Move move = moves[i];
             int *average = &stats->root_average[move.from][move.to][piece_type(move.promotion)];
             *average = (2 * score + *average) / 3;
 #ifdef TRACE_SEARCH_MOVES
+            char played[6];
+            move_to_string(move, played);
             fprintf(stderr, "root-average %s %d\n", played, *average);
-#endif
-        }
-#ifdef TRACE_SEARCH_MOVES
-        if (ply == 0)
             fprintf(stderr, "root-score %s %d\n", played, score);
 #endif
+        }
         /* The first root move supplies a line. Save a new depth when
            another move beats alpha. UCI counts the root as level one. */
-        if (ply == 0 && depth > 0 && (i == 0 || score > alpha))
+        if (ply == 0 && (i == 0 || score > alpha))
             result->selective_depth = stats->deepest_pv_ply + 1;
-        /* Strict comparison keeps the first searched move when scores tie. */
-        if (score > result->score) {
-            result->score = score;
-            result->pv[0] = moves[i];
-            /* A child is one ply nearer the recursion limit, so its line
-               always leaves room for this move at the front. */
-            for (int j = 0; j < reply.pv_length; j++)
-                result->pv[j + 1] = reply.pv[j];
-            result->pv_length = reply.pv_length + 1;
-        }
+        keep_best_line(result, moves[i], score, &reply);
         if (score > alpha)
             alpha = score;
-        else if (depth > 0 && hints != NULL && i < 32)
+        else if (hints != NULL && i < 32)
             failed_moves[failed_count++] = moves[i];
         /* The caller already has an alternative at least this good.
            Keep the score we found, but skip the remaining moves. */
         if (alpha >= beta) {
-            if (depth > 0 && hints != NULL && is_quiet_move(position, moves[i])) {
+            if (hints != NULL && is_quiet_move(position, moves[i])) {
                 remember_killer(hints, ply, moves[i]);
                 if (countermove != NULL)
                     *countermove = moves[i];
@@ -2217,15 +2285,11 @@ static int negamax(const struct Position *position, int depth, int ply, int node
            A history-pruned candidate supplies no evidence about its score. */
         moves[searched_count++] = moves[i];
     }
-    if (table != NULL)
-        save_quiescence_bound(table, position, ply, history, result->score, beta);
-    /* starting_alpha already includes stand pat. Only a played move can
-       raise it from there. A later fail-low keeps any earlier saved move. */
     if (stats->table != NULL && alpha > starting_alpha)
         save_table_move(stats->table, position, result->pv[0]);
     /* A cutoff or a completed improvement supplies a best move. An upper
        bound alone does not. A failed child returned before reaching here. */
-    if (depth > 0 && hints != NULL && alpha > starting_alpha) {
+    if (hints != NULL && alpha > starting_alpha) {
         struct Move best = result->pv[0];
         record_capture_results(hints, position, depth, best, failed_moves, failed_count);
         if (replies != NULL && is_quiet_move(position, best)) {

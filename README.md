@@ -3589,6 +3589,45 @@ quiescence its own C function. Entering it on the same board costs zero
 nodes. Playing a capture inside it costs one. Those two cases give us a
 concrete check on the split, alongside the scores, PVs and counts above.
 
+## Lesson 74 — Give quiescence its own move loop
+
+Consider this depth-one search. White's king on h1 is in check from
+the rook on a1. The only legal move is Kh2. Black then has a pawn on
+e2 that can promote immediately.
+
+```text
+position fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1
+go depth 1
+```
+
+The reported line is `h1h2 e2e1q`. Main search spends its one ply
+on Kh2. At Black's turn the remaining depth is zero. The new
+`quiescence` function takes the legal moves already generated for
+that position, starts with Black's static score, and tries captures
+and promotions. Promoting to a queen improves Black's score. White
+receives the negated score and the promotion appears in the line.
+
+Read `negamax` up to its call to `quiescence`. This is the common
+entry for a position. It checks for mate and draws and handles eligible
+table cutoffs. When it hands the current position to quiescence, the
+board, ply and node count stay the same. Inside `quiescence`, playing
+a move enters a child and adds one node, just as in main search.
+The child comes back through `negamax` at depth zero. A child in check
+must consider quiet escapes as well as captures. A child outside check
+can return its static score immediately if it reaches beta.
+
+Both loops use `enter_search_child` to count the move and append its
+position to the search history. After the child returns, the caller
+pops that history entry. Both use `keep_best_line` to put a better move
+in front of the child's replies. The positive-depth loop handles late
+quiet-move pruning and history bonuses. The root driver handles retries.
+
+The before-and-after check used all 46 ordinary-chess positions in the
+reference benchmark. Every iteration from depth one through four gave
+the same UCI report as the previous C engine, including its score,
+principal variation and cumulative node count. The starting position
+still gives `e2e4`, +87 cp and 97 nodes at depth three.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
