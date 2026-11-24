@@ -3532,6 +3532,63 @@ for e4 and the reference gets +364. At node 61 C searches Black's
 `e2e3`. The completed depth-three reports are +87 cp in 97 nodes
 for C and +175 cp in 78 nodes for the reference.
 
+## Lesson 73 — From `go depth 3` to `bestmove`
+
+Start a fresh engine and enter `position startpos`, then `go depth 3`.
+White has 20 legal moves. The job of the root search is to choose one of
+them. The job of a recursive search is smaller. Given a position, a
+remaining depth and a score window, what can the side to move achieve?
+
+### Follow the calls
+
+| Who makes the decision? | What happens in this search? | Where to read |
+| --- | --- | --- |
+| UCI and the root driver | Keep the game position. Search depths 1, 2 and 3 in order. Report the best line after each completed depth, then print its first move as `bestmove`. | C `read_go_command`. Reference `go` in `uci.py` and `thread_search` in `search.py`. |
+| One root iteration | Start with a window around the leading move's estimated score. If the result reaches either edge, adjust the window and try again. Several attempts can produce one depth report. | C `search_iteration`. Reference retry loop in `thread_search`. |
+| Main search | Check for draws and mate-distance limits. Probe saved search information, evaluate the board when needed, then consider moves in order. Search a child with the colors reversed and negate its score on return. A move reaching the upper edge of the window can end the loop. | C `negamax`. Reference `search_node`. |
+| Quiescence search | At the horizon, a capture may have an immediate recapture. Outside check, start with a static evaluation and see whether tactical moves improve it. In check, search evasions. Return the score to the caller. | C depth-zero path in `negamax`. Reference `qsearch_node`. |
+
+On the way back up, a better move can become the first move in the
+**principal variation** (PV). The child's line supplies the replies.
+Move order matters here. An early cutoff can save an entire subtree,
+so engines can agree on the best move and still visit different numbers
+of nodes.
+
+### What survives a return?
+
+| Where the information belongs | What it is used for |
+| --- | --- |
+| One branch | After `e2e4`, the child has Black to move. C uses a board copy and temporarily appends it to the repetition history. When White tries `d2d4` instead, the pawn is back on e2 and the e4 branch is absent from that history. |
+| One `go` command | The node count and root-move averages carry across retries and depths. `MoveHints` also survives a return, so a quiet reply that caused a cutoff can be tried early on a later branch. |
+| A table entry for one position | On return, search can save a move, a static evaluation, or a searched score for the next visit. A static evaluation describes the board before looking at replies. A searched lower bound means “at least this good after looking at replies.” Whether that bound permits a cutoff depends on the stored depth and the new window. |
+
+The board, legal moves, NNUE evaluation and iterative search are already
+runnable in C. Three parts of the reference design are still partial.
+
+- **Saved results.** C keeps separate small arrays for static evaluations,
+  moves and quiescence bounds. The reference stores the move, evaluation,
+  searched value, depth and bound together and probes them in both searches.
+- **Evaluation.** C computes the NNUE score and adjusts it for material,
+  optimism and the halfmove clock. The reference also learns a correction
+  from earlier searches and applies it before making pruning decisions.
+- **Move selection and depth.** C orders a list of legal moves and already
+  skips some late quiet replies. The reference asks a move picker for one
+  candidate at a time. It can search a late move at reduced depth and
+  search it again if the score warrants a closer look.
+
+### A baseline for the next change
+
+| Completed depth | C score / cumulative nodes | Reference score / cumulative nodes |
+| --- | ---: | ---: |
+| 1 | +87 cp / 35 | +87 cp / 35 |
+| 2 | +87 cp / 56 | +87 cp / 56 |
+| 3 | +87 cp / 97 | +175 cp / 78 |
+
+Both engines print `bestmove e2e4`. Our next structural step is to give
+quiescence its own C function. Entering it on the same board costs zero
+nodes. Playing a capture inside it costs one. Those two cases give us a
+concrete check on the split, alongside the scores, PVs and counts above.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
