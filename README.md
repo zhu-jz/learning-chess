@@ -3628,6 +3628,52 @@ the same UCI report as the previous C engine, including its score,
 principal variation and cumulative node count. The starting position
 still gives `e2e4`, +87 cp and 97 nodes at depth three.
 
+## Lesson 75 — What can one table entry tell us?
+
+White has a king on a1 and a rook on b1. Black has a king on h8 and
+a queen on g1. White to move can play **Rxg1**. Using the material
+evaluator in our C search tests, the board starts at −400 for White.
+After White takes the queen, the depth-one search returns +500. A
+later visit to the starting board has a use for both numbers.
+
+`struct TranspositionEntry` keeps the position and five facts about it.
+Here is the entry after searching that position with a window of 499 to
+501. A ply is one move by one side.
+
+| Field | Value | What the next search learns |
+| --- | --- | --- |
+| `move` | `b1g1` | This move raised alpha and is worth trying again. |
+| `static_eval` | −400 | White's evaluation before looking at replies. |
+| `score` | +500 | The result of looking ahead, from White's side. |
+| `depth` | 1 | The search had one ply remaining at this position. |
+| `bound` | `BOUND_EXACT` | The returned score fell inside the window of this principal-variation search. |
+
+Change only the window and the same number carries a different promise.
+With alpha at 499 and beta at 500, Rxg1 reaches beta. Search can stop
+there. Another move might be better, so +500 is a **lower bound**. With
+alpha at 500 and beta at 501, no move beats alpha. The result is an
+**upper bound**. That visit can keep Rxg1 from an earlier visit even
+though it found no new move to save.
+
+An entry can also contain just an evaluation. Its bound is `BOUND_NONE`
+and a move with `from == -1` means no move has been saved. Zero is a
+valid evaluation. In check, the entry uses `NO_STATIC_EVAL` because
+the evaluation inherited from an earlier ply belongs to the search path.
+
+Both main search and quiescence write entries when their move loops
+finish. Quiescence records depth zero and uses the reference's lower
+or upper bound convention. Both look up the position again on return
+because a child may have reused its slot. The C table searches a plain array and reuses
+the oldest allocated slot when full. Its 128 positions share the space
+previously divided between 64 evaluations and 64 moves. This changes
+which evaluations and moves can survive a retry.
+
+For now, search reads the saved evaluation and checks for a saved move
+when deciding whether to reduce depth. Quiescence still checks its
+separate record of ply and repetition history before returning a cached
+bound. The next question is when a main-search caller can safely return
+a stored score for its own depth and window.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

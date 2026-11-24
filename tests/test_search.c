@@ -443,7 +443,7 @@ static void test_root_generation_order(void)
 }
 
 static void expect_queen_check_nodes(struct Position *position, int ply, struct PositionHistory *history,
-                                    struct QuiescenceTable *table, int alpha, int beta,
+                                    struct SearchTable *table, int alpha, int beta,
                                     unsigned long long expected_nodes)
 {
     struct SearchStats stats = { 0 };
@@ -467,17 +467,20 @@ static void test_quiescence_bounds(void)
     struct PositionHistory history = { 0 };
     remember_position(&history, &root);
     remember_position(&history, &checked);
-    static struct QuiescenceTable table;
+    static struct SearchTable table;
     expect_queen_check_nodes(&checked, 1, &history, &table, -901, -900, 1);
     struct Move *evasion = find_saved_move(&table, &checked);
     assert(evasion != NULL);
     expect_same_move(*evasion, legal_move_named(checked, "h8g8"));
+    struct TranspositionEntry *entry = find_table_entry(&table, &checked);
+    assert(entry->static_eval == NO_STATIC_EVAL && entry->depth == 0);
+    assert(entry->bound == BOUND_LOWER && entry->score == -900);
     expect_queen_check_nodes(&checked, 1, &history, &table, -901, -900, 0); /* Lower = beta. */
     expect_queen_check_nodes(&checked, 1, &history, &table, -900, -899, 1); /* Lower too low. */
     expect_queen_check_nodes(&checked, 1, &history, &table, -900, -899, 0); /* Upper = alpha. */
     expect_queen_check_nodes(&checked, 1, &history, &table, -1000, 0, 1);   /* Need the PV. */
 
-    table.count = table.next = 0;
+    table.bound_count = table.next_bound = 0;
     expect_queen_check_nodes(&checked, 1, &history, &table, -900, -899, 1);
     expect_queen_check_nodes(&checked, 1, &history, &table, -901, -900, 1); /* Upper too high. */
 
@@ -501,7 +504,7 @@ static void test_saved_static_eval(void)
     /* Before Rxg1, White is down a queen for a rook. After the capture,
        White is a rook ahead. The table must be able to return both scores. */
     struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
-    static struct QuiescenceTable table;
+    static struct SearchTable table;
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct PositionHistory history = { 0 };
@@ -513,6 +516,9 @@ static void test_saved_static_eval(void)
                    -1, NULL, &history, NULL, &stats, &result));
     expect_move(result, "b1g1");
     assert(find_saved_move(&table, &position) == NULL);
+    struct TranspositionEntry *entry = find_table_entry(&table, &position);
+    assert(entry != NULL && entry->bound == BOUND_UPPER && entry->depth == 0);
+    assert(entry->static_eval == -400 && entry->score == 500);
     assert(negamax(&position, 0, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                    -1, NULL, &history, NULL, &stats, &result));
     expect_move(result, "b1g1");
@@ -528,13 +534,52 @@ static void test_saved_static_eval(void)
     int bound;
     assert(quiescence_cutoff(&table, &position, 0, &history, 500, 501, &bound));
     assert(result.score == 500 && bound == 500);
-    int count = table.eval_count;
+    int count = table.position_count;
     assert(search_static_eval(&position, 0, &stats) == -400);
-    assert(table.eval_count == count);
+    assert(table.position_count == count);
     position.halfmove_clock++;
     assert(find_saved_move(&table, &position) == NULL);
     assert(search_static_eval(&position, 0, &stats) == -400);
-    assert(table.eval_count == count + 1);
+    assert(table.position_count == count + 1);
+}
+
+static void test_transposition_entry(void)
+{
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
+    static struct SearchTable table;
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    struct SearchResult result;
+    assert(search_static_eval(&position, 0, &stats) == -400);
+    struct TranspositionEntry *entry = find_table_entry(&table, &position);
+    assert(entry != NULL && entry->bound == BOUND_NONE && entry->move.from == -1);
+
+    /* The same capture scores 500 in three windows. The window decides
+       what the caller has learned. A later fail-low keeps the old move. */
+    int windows[][2] = { { 499, 500 }, { 500, 501 }, { 499, 501 } };
+    enum ScoreBound expected[] = { BOUND_LOWER, BOUND_UPPER, BOUND_EXACT };
+    struct Move capture = legal_move_named(position, "b1g1");
+    for (int i = 0; i < 3; i++) {
+        assert(negamax(&position, 1, 0, PV_NODE, windows[i][0], windows[i][1],
+                       -1, NULL, NULL, NULL, &stats, &result));
+        entry = find_table_entry(&table, &position);
+        assert(entry != NULL && entry->bound == expected[i] && entry->depth == 1);
+        assert(entry->static_eval == -400 && entry->score == 500);
+        expect_same_move(entry->move, capture);
+    }
+
+    /* Fill the table with distinct clocks. Reusing an occupied slot must
+       clear the old move and bound even when the new static score is zero. */
+    struct Position fresh;
+    set_start_position(&fresh);
+    for (int i = 0; i < POSITION_SLOTS; i++) {
+        fresh.halfmove_clock = i;
+        assert(search_static_eval(&fresh, 0, &stats) == 0);
+        entry = find_table_entry(&table, &fresh);
+        assert(entry != NULL && entry->static_eval == 0);
+        assert(entry->bound == BOUND_NONE && entry->move.from == -1);
+    }
+    assert(find_table_entry(&table, &position) == NULL);
 }
 
 static void test_pv_depth_reduction(void)
@@ -544,7 +589,7 @@ static void test_pv_depth_reduction(void)
     struct Position position;
     set_start_position(&position);
     assert(play_uci_move(&position, "e2e4"));
-    static struct QuiescenceTable table;
+    static struct SearchTable table;
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct SearchResult result;
@@ -558,13 +603,14 @@ static void test_pv_depth_reduction(void)
                    -1, NULL, NULL, NULL, &stats, &result));
     assert(stats.nodes > 0 && result.pv_length == 1 && stats.deepest_pv_ply == 1);
     assert(find_saved_move(&table, &position) != NULL);
+    assert(find_table_entry(&table, &position)->depth == 1);
     stats.nodes = 0;
     assert(negamax(&position, 1, 1, PV_NODE, -100, 100,
                    -1, NULL, NULL, NULL, &stats, &result));
     assert(stats.nodes > 0 && result.pv_length == 1);
 
     /* A scout also searches a reply, even with an empty move table. */
-    table.move_count = table.next_move = 0;
+    table.position_count = table.next_position = 0;
     stats.nodes = 0;
     assert(negamax(&position, 1, 1, SCOUT_NODE, -1, 0,
                    -1, NULL, NULL, NULL, &stats, &result));
@@ -1837,6 +1883,7 @@ int main(void)
     test_promotion_averages();
     test_quiescence_bounds();
     test_saved_static_eval();
+    test_transposition_entry();
     test_pv_depth_reduction();
     test_mate_distance_pruning();
     test_capture_ordering();

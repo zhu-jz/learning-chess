@@ -69,42 +69,44 @@ struct SearchResult {
     struct Move pv[MAX_SEARCH_PLY];
 };
 
-enum { QUIESCENCE_SLOTS = 64 };
+/* The old evaluation and move lists each held 64 positions. */
+enum { POSITION_SLOTS = 128, QUIESCENCE_SLOTS = 64 };
+enum ScoreBound { BOUND_NONE, BOUND_UPPER, BOUND_LOWER, BOUND_EXACT };
+
 struct QuiescenceEntry {
     struct Position position;
     int ply;
     int score;
-    int lower_bound;
+    enum ScoreBound bound;
     /* Earlier search positions still within reach of the repetition rule. */
     struct Position parents[MAX_SEARCH_PLY];
 };
 
-struct StaticEvalEntry {
+enum { NO_STATIC_EVAL = MATE_SCORE + 2 };
+
+struct TranspositionEntry {
     struct Position position;
-    int score;                /* Evaluation before searching any moves. */
+    struct Move move;        /* from == -1 until a move raises alpha. */
+    int static_eval;         /* Before searching moves, or NO_STATIC_EVAL. */
+    int score;               /* Result of the search, from the side to move. */
+    int depth;               /* Remaining depth at this visit. */
+    enum ScoreBound bound;   /* BOUND_NONE until there is a searched score. */
 };
 
-struct SavedMove {
-    struct Position position;
-    struct Move move;
-};
-
-struct QuiescenceTable {
-    struct QuiescenceEntry entries[QUIESCENCE_SLOTS];
-    int count;
-    int next;
-    struct StaticEvalEntry evals[QUIESCENCE_SLOTS];
-    int eval_count;
-    int next_eval;
-    struct SavedMove moves[QUIESCENCE_SLOTS];
-    int move_count;
-    int next_move;
+struct SearchTable {
+    struct TranspositionEntry positions[POSITION_SLOTS];
+    int position_count;
+    int next_position;
+    /* Horizon cutoffs also depend on the route to the position. */
+    struct QuiescenceEntry bounds[QUIESCENCE_SLOTS];
+    int bound_count;
+    int next_bound;
 };
 
 struct SearchStats {
     unsigned long long nodes; /* Moves played by search during this go command. */
     int deepest_pv_ply;       /* Deepest positive-depth PV node this iteration. */
-    struct QuiescenceTable *table;
+    struct SearchTable *table;
     int root_optimism;        /* Opposite sides use opposite signs. */
     int static_eval_at_ply[MAX_SEARCH_PLY]; /* Evaluations on the current path. */
     int root_average[64][64][WHITE_QUEEN + 1]; /* From, to, promotion type (EMPTY for none). */
@@ -1791,16 +1793,16 @@ static int quiescence_parent_count(const struct Position *position, int ply)
     return position->halfmove_clock < ply - 1 ? position->halfmove_clock : ply - 1;
 }
 
-static int quiescence_cutoff(const struct QuiescenceTable *table, const struct Position *position,
+static int quiescence_cutoff(const struct SearchTable *table, const struct Position *position,
                              int ply, const struct PositionHistory *history, int alpha, int beta,
                              int *score)
 {
     int parents = quiescence_parent_count(position, ply);
-    for (int i = 0; i < table->count; i++) {
-        const struct QuiescenceEntry *entry = &table->entries[i];
-        if (entry->lower_bound && entry->score < beta)
+    for (int i = 0; i < table->bound_count; i++) {
+        const struct QuiescenceEntry *entry = &table->bounds[i];
+        if (entry->bound == BOUND_LOWER && entry->score < beta)
             continue;
-        if (!entry->lower_bound && entry->score > alpha)
+        if (entry->bound == BOUND_UPPER && entry->score > alpha)
             continue;
         /* Matching the ply preserves mate distance and the recursion limit. */
         if (entry->ply != ply || entry->position.halfmove_clock != position->halfmove_clock
@@ -1818,22 +1820,21 @@ static int quiescence_cutoff(const struct QuiescenceTable *table, const struct P
     return 0;
 }
 
-static void save_quiescence_bound(struct QuiescenceTable *table, const struct Position *position,
-                                  int ply, const struct PositionHistory *history, int score, int beta)
+static void save_quiescence_bound(struct SearchTable *table, const struct Position *position,
+                                  int ply, const struct PositionHistory *history, int score,
+                                  enum ScoreBound bound)
 {
-    struct QuiescenceEntry *entry = &table->entries[table->next];
+    struct QuiescenceEntry *entry = &table->bounds[table->next_bound];
     entry->position = *position;
     entry->ply = ply;
     entry->score = score;
-    /* A beta cutoff proves a lower bound. After a completed move loop
-       the score is an upper bound (an exact score is also an upper bound). */
-    entry->lower_bound = score >= beta;
+    entry->bound = bound;
     int parents = quiescence_parent_count(position, ply);
     for (int j = 0; j < parents; j++)
         entry->parents[j] = history->positions[history->count - 2 - j];
-    table->next = (table->next + 1) % QUIESCENCE_SLOTS;
-    if (table->count < QUIESCENCE_SLOTS)
-        table->count++;
+    table->next_bound = (table->next_bound + 1) % QUIESCENCE_SLOTS;
+    if (table->bound_count < QUIESCENCE_SLOTS)
+        table->bound_count++;
 }
 
 enum { SCOUT_NODE, PV_NODE };
@@ -1843,62 +1844,77 @@ static int same_table_position(const struct Position *a, const struct Position *
     return a->halfmove_clock == b->halfmove_clock && same_repetition_position(a, b);
 }
 
-static struct Move *find_saved_move(struct QuiescenceTable *table, const struct Position *position)
+static struct TranspositionEntry *find_table_entry(struct SearchTable *table,
+                                                   const struct Position *position)
 {
-    for (int i = 0; i < table->move_count; i++) {
-        if (same_table_position(&table->moves[i].position, position))
-            return &table->moves[i].move;
+    for (int i = 0; i < table->position_count; i++) {
+        if (same_table_position(&table->positions[i].position, position))
+            return &table->positions[i];
     }
     return NULL;
 }
 
-static void save_table_move(struct QuiescenceTable *table, const struct Position *position,
-                            struct Move move)
+static struct TranspositionEntry *entry_for_position(struct SearchTable *table,
+                                                     const struct Position *position)
 {
-    struct Move *saved = find_saved_move(table, position);
-    if (saved != NULL) {
-        *saved = move;
-        return;
-    }
-    table->moves[table->next_move].position = *position;
-    table->moves[table->next_move].move = move;
-    table->next_move = (table->next_move + 1) % QUIESCENCE_SLOTS;
-    if (table->move_count < QUIESCENCE_SLOTS)
-        table->move_count++;
+    struct TranspositionEntry *entry = find_table_entry(table, position);
+    if (entry != NULL)
+        return entry;
+
+    entry = &table->positions[table->next_position];
+    entry->position = *position;
+    entry->move.from = -1;
+    entry->static_eval = NO_STATIC_EVAL;
+    entry->score = 0;
+    entry->depth = 0;
+    entry->bound = BOUND_NONE;
+    table->next_position = (table->next_position + 1) % POSITION_SLOTS;
+    if (table->position_count < POSITION_SLOTS)
+        table->position_count++;
+    return entry;
+}
+
+static struct Move *find_saved_move(struct SearchTable *table, const struct Position *position)
+{
+    struct TranspositionEntry *entry = find_table_entry(table, position);
+    if (entry == NULL || entry->move.from == -1)
+        return NULL;
+    return &entry->move;
+}
+
+static void save_search_result(struct SearchTable *table, const struct Position *position,
+                               int static_eval, int score, int depth, enum ScoreBound bound,
+                               const struct Move *best_move)
+{
+    /* Children may have reused the parent's slot. Look it up again on return. */
+    struct TranspositionEntry *entry = entry_for_position(table, position);
+    entry->static_eval = static_eval;
+    entry->score = score;
+    entry->depth = depth;
+    entry->bound = bound;
+    if (best_move != NULL)
+        entry->move = *best_move;
 }
 
 static int search_static_eval(const struct Position *position, int optimism,
                               struct SearchStats *stats)
 {
-    struct QuiescenceTable *table = stats->table;
-    if (table == NULL)
+    if (stats->table == NULL)
         return search_leaf_score(position, optimism);
-
-    for (int i = 0; i < table->eval_count; i++) {
-        const struct StaticEvalEntry *entry = &table->evals[i];
-        /* The evaluator uses the halfmove clock. The route here and the
-           current optimism do not change which saved evaluation we read. */
-        if (same_table_position(&entry->position, position)) {
+    struct TranspositionEntry *entry = entry_for_position(stats->table, position);
+    if (entry->static_eval != NO_STATIC_EVAL) {
 #ifdef TRACE_SEARCH_MOVES
-            struct Move *saved = find_saved_move(table, position);
-            char name[6] = "none";
-            if (saved != NULL)
-                move_to_string(*saved, name);
-            fprintf(stderr, "cached-static %d optimism %d nodes %llu\n",
-                    entry->score, optimism, stats->nodes);
-            fprintf(stderr, "cached-move %s nodes %llu\n", name, stats->nodes);
+        char name[6] = "none";
+        if (entry->move.from != -1)
+            move_to_string(entry->move, name);
+        fprintf(stderr, "cached-static %d optimism %d nodes %llu\n",
+                entry->static_eval, optimism, stats->nodes);
+        fprintf(stderr, "cached-move %s nodes %llu\n", name, stats->nodes);
 #endif
-            return entry->score;
-        }
+        return entry->static_eval;
     }
-
-    int score = search_leaf_score(position, optimism);
-    table->evals[table->next_eval].position = *position;
-    table->evals[table->next_eval].score = score;
-    table->next_eval = (table->next_eval + 1) % QUIESCENCE_SLOTS;
-    if (table->eval_count < QUIESCENCE_SLOTS)
-        table->eval_count++;
-    return score;
+    entry->static_eval = search_leaf_score(position, optimism);
+    return entry->static_eval;
 }
 
 /* Both searches count a move when they commit to searching its child.
@@ -2015,10 +2031,18 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
         if (alpha >= beta)
             break;
     }
-    if (stats->table != NULL && history != NULL)
-        save_quiescence_bound(stats->table, position, ply, history, result->score, beta);
-    if (stats->table != NULL && alpha > starting_alpha)
-        save_table_move(stats->table, position, result->pv[0]);
+    if (stats->table != NULL) {
+        const struct Move *best_move = NULL;
+        if (alpha > starting_alpha)
+            best_move = &result->pv[0];
+        /* Like the reference, quiescence records a lower bound at beta
+           and an upper bound after exhausting its tactical moves. */
+        enum ScoreBound bound = result->score >= beta ? BOUND_LOWER : BOUND_UPPER;
+        if (history != NULL)
+            save_quiescence_bound(stats->table, position, ply, history, result->score, bound);
+        save_search_result(stats->table, position, in_check ? NO_STATIC_EVAL : static_eval,
+                           result->score, 0, bound, best_move);
+    }
     return 1;
 }
 
@@ -2285,8 +2309,18 @@ static int negamax(const struct Position *position, int depth, int ply, int node
            A history-pruned candidate supplies no evidence about its score. */
         moves[searched_count++] = moves[i];
     }
-    if (stats->table != NULL && alpha > starting_alpha)
-        save_table_move(stats->table, position, result->pv[0]);
+    if (stats->table != NULL) {
+        const struct Move *best_move = NULL;
+        if (alpha > starting_alpha)
+            best_move = &result->pv[0];
+        enum ScoreBound bound = BOUND_UPPER;
+        if (result->score >= beta)
+            bound = BOUND_LOWER;
+        else if (node_type == PV_NODE && best_move != NULL)
+            bound = BOUND_EXACT;
+        save_search_result(stats->table, position, in_check ? NO_STATIC_EVAL : static_eval,
+                           result->score, depth, bound, best_move);
+    }
     /* A cutoff or a completed improvement supplies a best move. An upper
        bound alone does not. A failed child returned before reaching here. */
     if (hints != NULL && alpha > starting_alpha) {
@@ -2475,8 +2509,8 @@ static int search_iteration(const struct Position *position, int depth,
     int optimism = 137 * estimate / (abs(estimate) + 185);
     if (stats->table != NULL && optimism != stats->root_optimism) {
         /* Bounds saved with a different static evaluation cannot prove a cutoff. */
-        stats->table->count = 0;
-        stats->table->next = 0;
+        stats->table->bound_count = 0;
+        stats->table->next_bound = 0;
     }
     stats->root_optimism = optimism;
 #ifdef TRACE_SEARCH_MOVES
@@ -2558,13 +2592,9 @@ static void read_go_command(const struct Position *position, const struct Positi
     static struct MoveHints hints; /* One worker; keep its large tables off the call stack. */
     clear_move_hints(&hints);
     /* Count all work for this go command, including the shallower searches. */
-    static struct QuiescenceTable table;
-    table.count = 0;
-    table.next = 0;
-    table.eval_count = 0;
-    table.next_eval = 0;
-    table.move_count = 0;
-    table.next_move = 0;
+    static struct SearchTable table;
+    table.bound_count = table.next_bound = 0;
+    table.position_count = table.next_position = 0;
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct SearchResult result;

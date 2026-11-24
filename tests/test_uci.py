@@ -1340,10 +1340,11 @@ class UciTests(unittest.TestCase):
     def test_selective_depth_on_a_mate_in_two(self):
         self.send("position fen 7k/8/4K3/8/6Q1/8/8/8 w - - 0 1\ngo depth 4\n")
         # The depth-four retry finds mate in two with three plies of search.
+        # At depth three the table retains the earlier evaluation after Qd4 Kh7.
         for depth, seldepth, kind, score, nodes, pv in [
                 (1, 1, "cp", 1031, 57, ["g4d4", "h8h7"]),
                 (2, 2, "cp", 1031, 114, ["g4d4", "h8h7"]),
-                (3, 3, "cp", 1037, 269, ["g4d4", "h8h7"]),
+                (3, 3, "cp", 1031, 269, ["g4d4", "h8h7"]),
                 (4, 3, "mate", 2, 335, ["e6f7", "h8h7", "g4h3"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), (kind, score, nodes, pv))
         self.expect("bestmove e6f7")
