@@ -47,7 +47,8 @@ enum { MAX_MOVES = 64 * 64 * 4 };
 
 /* Static NNUE scores stop at 31743. Leave room above them for mate distances. */
 enum { MATE_SCORE = 32000, INFINITE_SCORE = 32001, MAX_SEARCH_DEPTH = 4 };
-enum { TABLEBASE_LOSS = -MATE_SCORE + 2 * 128 }; /* Reference score boundary. */
+/* The reference reserves two score bands near mate using its 128-ply limit. */
+enum { TABLEBASE_LOSS = -MATE_SCORE + 2 * 128, TABLE_MATE = MATE_SCORE - 128 };
 /* Quiescence can follow checks beyond the requested depth. Bound recursion
    even when a long sequence does not repeat a position. */
 enum { MAX_SEARCH_PLY = 64 };
@@ -88,7 +89,7 @@ struct TranspositionEntry {
     struct Position position;
     struct Move move;        /* from == -1 until a move raises alpha. */
     int static_eval;         /* Before searching moves, or NO_STATIC_EVAL. */
-    int score;               /* Result of the search, from the side to move. */
+    int score;               /* Side-to-move score, with mate distance from this board. */
     int depth;               /* Remaining depth at this visit. */
     enum ScoreBound bound;   /* BOUND_NONE until there is a searched score. */
 };
@@ -1882,14 +1883,60 @@ static struct Move *find_saved_move(struct SearchTable *table, const struct Posi
     return &entry->move;
 }
 
+/* Search counts the distance to mate from the root. The table counts from
+   the saved position so the same board can be reached at another ply. */
+static int score_to_table(int score, int ply)
+{
+    if (score >= -TABLEBASE_LOSS)
+        return score + ply;
+    if (score <= TABLEBASE_LOSS)
+        return score - ply;
+    return score;
+}
+
+static int score_from_table(int score, int ply, int halfmove_clock)
+{
+    /* A mate beyond the remaining reversible plies loses its mate status. */
+    if (score >= TABLE_MATE && MATE_SCORE - score > 99 - halfmove_clock)
+        return TABLE_MATE - 1;
+    if (score <= -TABLE_MATE && MATE_SCORE + score > 99 - halfmove_clock)
+        return -TABLE_MATE + 1;
+    if (score >= -TABLEBASE_LOSS)
+        return score - ply;
+    if (score <= TABLEBASE_LOSS)
+        return score + ply;
+    return score;
+}
+
+/* A scout asks whether this position can reach beta. */
+static int scout_table_cutoff(struct SearchTable *table, const struct Position *position,
+                              int depth, int ply, int beta, int *score)
+{
+    if (position->halfmove_clock >= 90)
+        return 0;
+    struct TranspositionEntry *entry = find_table_entry(table, position);
+    if (entry == NULL || entry->bound == BOUND_NONE || entry->depth < depth)
+        return 0;
+    int value = score_from_table(entry->score, ply, position->halfmove_clock);
+    /* A value strictly above beta needs one extra ply in the reference. */
+    if (value > beta && entry->depth == depth)
+        return 0;
+    if (value >= beta && entry->bound == BOUND_UPPER)
+        return 0;
+    if (value < beta && entry->bound == BOUND_LOWER)
+        return 0;
+    *score = value;
+    return 1;
+}
+
 static void save_search_result(struct SearchTable *table, const struct Position *position,
-                               int static_eval, int score, int depth, enum ScoreBound bound,
+                               int static_eval, int score, int depth, int ply, enum ScoreBound bound,
                                const struct Move *best_move)
 {
     /* Children may have reused the parent's slot. Look it up again on return. */
     struct TranspositionEntry *entry = entry_for_position(table, position);
     entry->static_eval = static_eval;
-    entry->score = score;
+    entry->score = score_to_table(score, ply);
     entry->depth = depth;
     entry->bound = bound;
     if (best_move != NULL)
@@ -2041,7 +2088,7 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
         if (history != NULL)
             save_quiescence_bound(stats->table, position, ply, history, result->score, bound);
         save_search_result(stats->table, position, in_check ? NO_STATIC_EVAL : static_eval,
-                           result->score, 0, bound, best_move);
+                           result->score, 0, ply, bound, best_move);
     }
     return 1;
 }
@@ -2114,6 +2161,11 @@ static int negamax(const struct Position *position, int depth, int ply, int node
            Return a bound with an empty PV, not a newly discovered mate. */
         if (alpha >= beta) {
             result->score = alpha;
+            free(moves);
+            return 1;
+        }
+        if (node_type == SCOUT_NODE && beta == alpha + 1 && stats->table != NULL
+            && scout_table_cutoff(stats->table, position, depth, ply, beta, &result->score)) {
             free(moves);
             return 1;
         }
@@ -2319,7 +2371,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         else if (node_type == PV_NODE && best_move != NULL)
             bound = BOUND_EXACT;
         save_search_result(stats->table, position, in_check ? NO_STATIC_EVAL : static_eval,
-                           result->score, depth, bound, best_move);
+                           result->score, depth, ply, bound, best_move);
     }
     /* A cutoff or a completed improvement supplies a best move. An upper
        bound alone does not. A failed child returned before reaching here. */

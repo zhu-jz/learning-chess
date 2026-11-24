@@ -582,6 +582,92 @@ static void test_transposition_entry(void)
     assert(find_table_entry(&table, &position) == NULL);
 }
 
+static void test_scout_table_cutoff(void)
+{
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
+    static struct SearchTable table;
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    struct SearchResult result;
+
+    /* A cold search plays Rxg1. Repeating its one-point question at
+       the same depth returns the lower bound without playing a move. */
+    for (int visit = 0; visit < 2; visit++) {
+        stats.nodes = 0;
+        assert(negamax(&position, 1, 1, SCOUT_NODE, 499, 500,
+                       -1, NULL, NULL, NULL, &stats, &result));
+        assert(result.score == 500);
+        if (visit == 0) {
+            assert(stats.nodes == 1);
+            expect_move(result, "b1g1");
+        } else {
+            assert(stats.nodes == 0 && result.pv_length == 0);
+        }
+    }
+    /* The PV visit still needs the line, even for that same window. */
+    stats.nodes = 0;
+    assert(negamax(&position, 1, 1, PV_NODE, 499, 500,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes > 0);
+    expect_move(result, "b1g1");
+
+    /* Each row asks for depth one with a saved value of 500. */
+    struct {
+        enum ScoreBound bound;
+        int saved_depth, beta, clock, cutoff;
+    } cases[] = {
+        { BOUND_NONE,  2, 500,  0, 0 },
+        { BOUND_LOWER, 0, 500,  0, 0 },
+        { BOUND_LOWER, 1, 501,  0, 0 },
+        { BOUND_LOWER, 1, 499,  0, 0 },
+        { BOUND_LOWER, 2, 499,  0, 1 },
+        { BOUND_UPPER, 2, 500,  0, 0 },
+        { BOUND_UPPER, 1, 501,  0, 1 },
+        { BOUND_EXACT, 1, 499,  0, 0 },
+        { BOUND_EXACT, 1, 501,  0, 1 },
+        { BOUND_EXACT, 1, 500, 89, 1 },
+        { BOUND_EXACT, 1, 500, 90, 0 }
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        position.halfmove_clock = cases[i].clock;
+        save_search_result(&table, &position, -400, 500, cases[i].saved_depth, 1,
+                           cases[i].bound, NULL);
+        stats.nodes = 0;
+        int beta = cases[i].beta;
+        assert(negamax(&position, 1, 1, SCOUT_NODE, beta - 1, beta,
+                       -1, NULL, NULL, NULL, &stats, &result));
+        assert(result.score == 500);
+        assert((stats.nodes == 0) == cases[i].cutoff);
+    }
+}
+
+static void test_table_mate_distance(void)
+{
+    /* Mate in one from this board is three plies from the root when we
+       reach it at ply two, and six when we reach it at ply five. */
+    struct Position position = position_from_fen("7k/8/5KQ1/8/8/8/8/8", "w", "-");
+    struct Move mate = legal_move_named(position, "g6g7");
+    static struct SearchTable table;
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    struct SearchResult result;
+    assert(negamax(&position, 1, 2, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   -1, &mate, NULL, NULL, &stats, &result));
+    assert(result.score == MATE_SCORE - 3);
+    assert(find_table_entry(&table, &position)->score == MATE_SCORE - 1);
+    stats.nodes = 0;
+    assert(negamax(&position, 1, 5, SCOUT_NODE, MATE_SCORE - 7, MATE_SCORE - 6,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == MATE_SCORE - 6 && stats.nodes == 0 && result.pv_length == 0);
+
+    for (int sign = -1; sign <= 1; sign += 2) {
+        int saved = score_to_table(sign * (MATE_SCORE - 13), 3);
+        assert(saved == sign * (MATE_SCORE - 10));
+        assert(score_from_table(saved, 5, 89) == sign * (MATE_SCORE - 15));
+        assert(score_from_table(saved, 5, 90) == sign * (TABLE_MATE - 1));
+    }
+}
+
 static void test_pv_depth_reduction(void)
 {
     /* This quiet position has no quiescence moves. A depth-one PV visit
@@ -1884,6 +1970,8 @@ int main(void)
     test_quiescence_bounds();
     test_saved_static_eval();
     test_transposition_entry();
+    test_scout_table_cutoff();
+    test_table_mate_distance();
     test_pv_depth_reduction();
     test_mate_distance_pruning();
     test_capture_ordering();

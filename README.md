@@ -3674,6 +3674,45 @@ separate record of ply and repetition history before returning a cached
 bound. The next question is when a main-search caller can safely return
 a stored score for its own depth and window.
 
+## Lesson 76 — When can a saved score answer a scout search?
+
+Return to the rook and queen from lesson 75. A depth-one scout searches
+the window 499 to 500. Its question is “Can White reach 500?” The first
+visit plays Rxg1, reaches beta, and saves a lower bound of 500. On the
+second visit the table answers yes. The first visit counts one move.
+The second counts zero and returns the score with an empty line of moves.
+A principal-variation visit still searches for the line it will report.
+
+The reader checks both the **direction** of the bound and the **depth**
+that produced it. Here are examples for a scout at depth one with beta
+equal to 500.
+
+| Saved score | Bound | Minimum saved depth for a cutoff | What it proves |
+| ---: | --- | ---: | --- |
+| 499 | Upper | 1 | White can reach at most 499. |
+| 500 | Lower | 1 | White can reach at least 500. |
+| 501 | Lower | 2 | White can reach at least 501. The reference requires one extra ply above beta. |
+| 500 | Upper | — | White might score exactly 500 or less. The scout still needs an answer. |
+
+An exact score can answer in either direction, subject to the same depth
+rule. An entry containing only a static evaluation cannot answer. The
+main-search probe comes after mate, draw and mate-distance checks.
+Starting at a halfmove clock of 90, the reference continues searching
+because the fifty-move draw is close.
+
+**Mate distance travels with the board.** Suppose White can mate in one
+move. If search reaches this board at ply two, mate is three plies from
+the root. At ply five it is six plies away. We save the distance of one
+ply in the table's mate score and restore the root distance on lookup.
+A win and a loss use opposite signs. Ordinary evaluation scores pass
+through this conversion unchanged.
+
+In C, `scout_table_cutoff` reads the entry and answers the one-point
+question. Its caller returns before playing another move on a hit.
+Quiescence continues to use its own path-sensitive bounds. The reference
+also updates move histories on some table hits, a separate part of how
+it orders later moves.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

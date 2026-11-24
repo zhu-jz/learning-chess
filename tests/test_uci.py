@@ -1251,7 +1251,7 @@ class UciTests(unittest.TestCase):
 
     def test_start_position_search_and_preservation(self):
         for depth, score, best, nodes in [(1, 87, "e2e4", 35), (2, 87, "e2e4", 56),
-                                          (3, 87, "e2e4", 97), (4, 169, "e2e4", 155)]:
+                                          (3, 87, "e2e4", 97), (4, 169, "e2e4", 154)]:
             self.expect_search(depth, "cp", score, best, nodes)
             self.expect_position(START_POSITION)
         self.send("quit\n")
@@ -1263,7 +1263,7 @@ class UciTests(unittest.TestCase):
                 (1, 1, 87, 35, ["e2e4"]),
                 (2, 2, 87, 56, ["e2e4"]),
                 (3, 2, 87, 97, ["e2e4"]),
-                (4, 3, 169, 155, ["e2e4", "a7a6"])]:
+                (4, 3, 169, 154, ["e2e4", "a7a6"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), ("cp", score, nodes, pv))
         self.expect("bestmove e2e4")
         self.expect_position(START_POSITION)
@@ -1344,8 +1344,8 @@ class UciTests(unittest.TestCase):
         for depth, seldepth, kind, score, nodes, pv in [
                 (1, 1, "cp", 1031, 57, ["g4d4", "h8h7"]),
                 (2, 2, "cp", 1031, 114, ["g4d4", "h8h7"]),
-                (3, 3, "cp", 1031, 269, ["g4d4", "h8h7"]),
-                (4, 3, "mate", 2, 335, ["e6f7", "h8h7", "g4h3"])]:
+                (3, 3, "cp", 1031, 251, ["g4d4", "h8h7"]),
+                (4, 3, "mate", 2, 316, ["e6f7", "h8h7", "g4h3"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), (kind, score, nodes, pv))
         self.expect("bestmove e6f7")
         self.send("position startpos\ngo depth 1\n")
@@ -1565,8 +1565,8 @@ class UciTests(unittest.TestCase):
 
     def test_mate_distance_preserves_longer_mating_lines(self):
         for board, side, score, nodes, pv in [
-                ("7k/8/4K3/8/6Q1/8/8/8", "w", 2, 335, ["e6f7", "h8h7", "g4h3"]),
-                ("8/2Q5/8/8/8/5K2/8/7k", "b", -2, 62, ["h1g1", "c7g3", "g1f1", "g3f2"])]:
+                ("7k/8/4K3/8/6Q1/8/8/8", "w", 2, 316, ["e6f7", "h8h7", "g4h3"]),
+                ("8/2Q5/8/8/8/5K2/8/7k", "b", -2, 60, ["h1g1", "c7g3", "g1f1", "g3f2"])]:
             with self.subTest(side=side):
                 self.send(f"position fen {board} {side} - - 0 1\ngo depth 4\n")
                 reports = [self.read_search_info(depth) for depth in range(1, 5)]
