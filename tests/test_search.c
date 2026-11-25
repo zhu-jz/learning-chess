@@ -499,6 +499,53 @@ static void test_quiescence_bounds(void)
     expect_queen_check_nodes(&checked, 2, &history, &table, -901, -900, 1);
 }
 
+static void test_stand_pat_score(void)
+{
+    struct Position position;
+    set_start_position(&position);
+    static struct SearchTable table;
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+
+    /* No capture is possible here. Each search returns its starting score. */
+    struct {
+        enum ScoreBound bound;
+        int saved;
+        int expected;
+    } cases[] = {
+        { BOUND_NONE,   40,   0 },
+        { BOUND_LOWER,  40,  40 }, { BOUND_LOWER, -40,   0 },
+        { BOUND_UPPER,  40,   0 }, { BOUND_UPPER, -40, -40 },
+        { BOUND_EXACT,  40,  40 }, { BOUND_EXACT, -40, -40 }
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        save_search_result(&table, &position, 0, cases[i].saved, 0, 1, cases[i].bound, NULL);
+        struct SearchResult result = search_at_horizon(position, 1, -100, 100,
+                                                       cases[i].expected, &stats);
+        assert(stats.nodes == 0 && result.pv_length == 0);
+        assert(stats.static_eval_at_ply[1] == 0);
+        assert(find_table_entry(&table, &position)->static_eval == 0);
+    }
+
+    /* A lower bound can settle a visit before Rxg1. With a higher beta
+       the same board and bound still let White discover the capture. */
+    position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
+    save_search_result(&table, &position, -400, 100, 1, 1, BOUND_LOWER, NULL);
+    struct SearchResult result = search_at_horizon(position, 1, 0, 100, 100, &stats);
+    assert(stats.nodes == 0 && result.pv_length == 0);
+    result = search_at_horizon(position, 1, 0, 501, 500, &stats);
+    assert(stats.nodes == 1 && result.pv_length == 1);
+    expect_move(result, "b1g1");
+    assert(find_table_entry(&table, &position)->static_eval == -400);
+
+    /* Black is in check. Even a high saved score cannot stand in for Kg8. */
+    position = position_from_fen("7k/8/5K2/7Q/8/8/8/8", "b", "-");
+    save_search_result(&table, &position, NO_STATIC_EVAL, 100, 1, 1, BOUND_LOWER, NULL);
+    result = search_at_horizon(position, 1, -901, 100, -900, &stats);
+    assert(stats.nodes == 1);
+    expect_move(result, "h8g8");
+}
+
 static void test_saved_static_eval(void)
 {
     /* Before Rxg1, White is down a queen for a rook. After the capture,
@@ -675,7 +722,6 @@ static void test_table_move_ordering(void)
     struct Position position = position_from_fen("7k/8/8/2p1p3/3P4/8/8/K7", "w", "-");
     static struct SearchTable table;
     struct SearchStats stats = { 0 };
-    stats.table = &table;
     struct SearchResult result;
     struct Move left = legal_move_named(position, "d4c5");
     struct Move right = legal_move_named(position, "d4e5");
@@ -685,6 +731,7 @@ static void test_table_move_ordering(void)
 
     /* Try the other capture at the horizon. Its depth-zero result is
        too shallow for the next depth-one cutoff, but the move is legal. */
+    stats.table = &table;
     assert(negamax(&position, 0, 1, SCOUT_NODE, -1, 0,
                    -1, &right, NULL, NULL, &stats, &result));
     struct TranspositionEntry *entry = find_table_entry(&table, &position);
@@ -696,8 +743,9 @@ static void test_table_move_ordering(void)
     assert(stats.nodes == 1 && result.score == 0 && result.pv_length == 1);
     expect_same_move(result.pv[0], right);
 
-    /* At the horizon the saved capture also comes first. At the root
-       the driver's explicit choice wins over the same saved move. */
+    /* Keep just the move hint so the next horizon visit has to play it.
+       At the root the driver's explicit choice wins over the saved move. */
+    entry->bound = BOUND_NONE;
     stats.nodes = 0;
     assert(negamax(&position, 0, 1, SCOUT_NODE, -1, 0,
                    -1, NULL, NULL, NULL, &stats, &result));
@@ -2031,6 +2079,7 @@ int main(void)
     test_aspiration_windows();
     test_promotion_averages();
     test_quiescence_bounds();
+    test_stand_pat_score();
     test_saved_static_eval();
     test_transposition_entry();
     test_scout_table_cutoff();

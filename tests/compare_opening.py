@@ -163,10 +163,14 @@ def check_a6_return(ours, theirs):
     ref_plays = [line for line in ref_lines if line.startswith("play ")]
     assert c_plays[:60] == ref_plays[:60]
     assert c_plays[58:60] == ["play 59 ply 0 e2e4", "play 60 ply 0 d2d4"]
+    retry = c_lines[c_lines.index(c_plays[58]):c_lines.index(c_plays[59])]
+    assert "cached-static -182 optimism -66 nodes 59" in retry
+    assert "root-score e2e4 353" in retry
     assert c_plays[60] == "play 61 ply 1 a7a6"
     assert ref_plays[60] == "play 61 ply 0 e2e3"
     print("White's window is 155..195. C stands pat at 353 and the reference at 353 + 11 = 364.")
     print("Both searches prune b6 at history -256 and retry e4 at node 59.")
+    print("On the retry Black's cached evaluation is -182. Its upper bound gives White +353.")
     print("At node 61 C replies to d4 with a6. The reference tries e3 at the root.")
 
 

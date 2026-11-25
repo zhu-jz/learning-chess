@@ -3745,6 +3745,39 @@ it can also try a saved quiet evasion first. The reference offers saved quiet mo
 quiescence pruning rules outside check. That is a further difference
 in which moves the two engines search.
 
+## Lesson 78 — What can a saved bound tell quiescence before a capture?
+
+Put a white king on a1, a white rook on b1, a black queen on g1 and a
+black king on h8. White can play Rxg1. With the material evaluator used
+in the C search tests, White starts at −400 and finishes the capture at
++500. Suppose an earlier search of this board saved a lower bound of
++100. How much work does the next visit need to do?
+
+| Window on the next visit | What White does | Score | Moves played |
+| --- | --- | ---: | ---: |
+| 0 to 100 | The saved bound already reaches beta. | +100 | 0 |
+| 0 to 501 | Start at +100, then play Rxg1. | +500 | 1 |
+
+Outside check, `stand_pat_score` starts with the static evaluation.
+A lower bound can raise it. An upper bound can lower it. An exact
+score can replace it in either direction. A table entry containing
+only a static evaluation leaves the starting score alone. In check,
+the king needs an evasion, so quiescence skips stand pat altogether.
+
+The table still holds −400 as the static evaluation of the rook
+position. The bound changes the starting score for this visit. If it
+ends the visit immediately, the principal variation can finish on this
+board even though an earlier search looked further.
+
+The same rule appears in an ordinary opening. At depth three from
+`startpos`, the C engine tries e4, sees ...a6, and later retries e4.
+Black's cached static evaluation after e4 is −182. The previous search
+has now given Black an upper bound of −353, so White gets +353 on the
+retry. These are internal scores. Over UCI, C reports +169 cp in 98
+nodes and the reference reports +175 cp in 78 nodes. Both choose e4.
+The reference trace shows one remaining difference after e4 a6. Its
+evaluation starts at +353 and its learned correction adds 11.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

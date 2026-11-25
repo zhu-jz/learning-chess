@@ -1914,6 +1914,27 @@ static int score_from_table(int score, int ply, int halfmove_clock)
     return score;
 }
 
+/* Outside check, quiescence can stand pat. A previous search may have
+   proved a better starting estimate than the static evaluation. */
+static int stand_pat_score(struct SearchTable *table, const struct Position *position,
+                           int ply, int static_eval)
+{
+    if (table == NULL)
+        return static_eval;
+    struct TranspositionEntry *entry = find_table_entry(table, position);
+    if (entry == NULL || entry->bound == BOUND_NONE)
+        return static_eval;
+
+    int score = score_from_table(entry->score, ply, position->halfmove_clock);
+    if (entry->bound == BOUND_EXACT)
+        return score;
+    if (entry->bound == BOUND_LOWER && score > static_eval)
+        return score;
+    if (entry->bound == BOUND_UPPER && score < static_eval)
+        return score;
+    return static_eval;
+}
+
 /* A scout asks whether this position can reach beta. */
 static int scout_table_cutoff(struct SearchTable *table, const struct Position *position,
                               int depth, int ply, int beta, int *score)
@@ -2026,14 +2047,12 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
 {
     result->score = -INFINITE_SCORE;
     if (!in_check) {
-        /* Stand pat. The static score is the baseline a capture or
-           promotion must improve. A player in check has to find an escape. */
-        result->score = static_eval;
+        result->score = stand_pat_score(stats->table, position, ply, static_eval);
 #ifdef TRACE_SEARCH_MOVES
         /* Trace the horizon after a root move and its reply. */
         if (ply == 2)
             fprintf(stderr, "reply-stand-pat %d window %d %d nodes %llu\n",
-                    static_eval, alpha, beta, stats->nodes);
+                    result->score, alpha, beta, stats->nodes);
 #endif
         if (result->score >= beta)
             return 1;
