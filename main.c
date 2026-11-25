@@ -88,7 +88,7 @@ enum { NO_STATIC_EVAL = MATE_SCORE + 2 };
 struct TranspositionEntry {
     struct Position position;
     struct Move move;        /* from == -1 until a move raises alpha. */
-    int static_eval;         /* Before searching moves, or NO_STATIC_EVAL. */
+    int static_eval;         /* Before history correction, or NO_STATIC_EVAL. */
     int score;               /* Side-to-move score, with mate distance from this board. */
     int depth;               /* Remaining depth at this visit. */
     enum ScoreBound bound;   /* BOUND_NONE until there is a searched score. */
@@ -104,10 +104,15 @@ struct SearchTable {
     int next_bound;
 };
 
+struct PawnCorrectionHistory {
+    signed char value[2][16384]; /* Side to move, then pawn structure. */
+};
+
 struct SearchStats {
     unsigned long long nodes; /* Moves played by search during this go command. */
     int deepest_pv_ply;       /* Deepest positive-depth PV node this iteration. */
     struct SearchTable *table;
+    struct PawnCorrectionHistory *pawn_history;
     int root_optimism;        /* Opposite sides use opposite signs. */
     int static_eval_at_ply[MAX_SEARCH_PLY]; /* Evaluations on the current path. */
     int root_average[64][64][WHITE_QUEEN + 1]; /* From, to, promotion type (EMPTY for none). */
@@ -473,6 +478,15 @@ static int nnue_material(const struct Position *position)
     return 592 * pawns + white + black;
 }
 
+static int clamp_score(long long value, int low, int high)
+{
+    if (value < low)
+        return low;
+    if (value > high)
+        return high;
+    return (int)value;
+}
+
 static int adjusted_nnue_score(const struct Position *position, int raw, int optimism)
 {
     int material = nnue_material(position);
@@ -482,11 +496,7 @@ static int adjusted_nnue_score(const struct Position *position, int raw, int opt
     score -= score * position->halfmove_clock / 256;
     /* The reference reserves higher magnitudes for tablebase and mate scores. */
     const int limit = -TABLEBASE_LOSS - 1;
-    if (score > limit)
-        return limit;
-    if (score < -limit)
-        return -limit;
-    return (int)score;
+    return clamp_score(score, -limit, limit);
 }
 
 /* Test the piece's attack pattern, without considering its own king's safety.
@@ -1970,6 +1980,63 @@ static void save_search_result(struct SearchTable *table, const struct Position 
         entry->move = *best_move;
 }
 
+/* Only the low 14 bits of the reference's Zobrist keys select a history
+   slot. Each row lists those bits from a1 to h8, eight squares per rank. */
+static int pawn_history_index(const struct Position *position)
+{
+    static const int pawn_keys[2][64] = {
+        {
+             1701,   803, 15547, 10785, 11239,  6838,  8442, 13271,
+            15037, 11601,   760,  9761,  7696,  9654,  4246,  9406,
+             5521, 10866,  7375,  4472,  9439,  9523, 16316, 13011,
+              887,  3223, 12032,  3745,  3900, 11736, 14119,  6040,
+            15525, 16120,  1763, 10907, 13339,  9780, 10140,  6860,
+             7226, 12145,  1138,  1505,  8089,  2679,  6883,  8733,
+            10574,   895,  8243,  8659,  5799,  6056,  5030,  4275,
+             4435,  3250,  7336, 15006,  7445, 11645, 10925,  6561
+        }, {
+              477,   177,  9009,  6765,  6717, 14246,  9760,  2950,
+             5668, 16165,  2384,  3054, 16324,  5171,  6898,  1981,
+            13503,  9696,  7193, 14782,  4072, 11433, 11892, 11229,
+             1902,  6217, 12506,  1277,  8063,  2860,  7529,   829,
+            15989,  3305,  1822,  8310, 16014,    17, 12492,  3235,
+             6345,  8096, 15448, 15129,  5454,  9418,  5788, 15911,
+             6825,  4073,  3961, 12073,  9220, 12041, 13759, 10138,
+            16336, 14610,  2797, 11274,  7654,   883, 14067,  3496
+        }
+    };
+    int index = 6954; /* The reference key for a board with no pawns. */
+    for (int square = 0; square < 64; square++) {
+        if (position->board[square] == WHITE_PAWN)
+            index ^= pawn_keys[WHITE][square];
+        if (position->board[square] == BLACK_PAWN)
+            index ^= pawn_keys[BLACK][square];
+    }
+    return index;
+}
+
+/* One stored step represents eight units. The pawn term has weight 10/128. */
+static int corrected_static_eval(int uncorrected, int pawn_entry)
+{
+    int correction = 10 * (8 * pawn_entry) / 128;
+    return clamp_score(uncorrected + correction, TABLEBASE_LOSS + 1, -TABLEBASE_LOSS - 1);
+}
+
+static void learn_pawn_correction(signed char *entry, int static_eval, int score,
+                                  int depth, int beta, int has_best_move)
+{
+    /* A lower bound can teach an increase and a fail-low can teach a
+       decrease. Each needs to prove the evaluation wrong in that direction. */
+    if (score >= beta && score <= static_eval)
+        return;
+    if (!has_best_move && score >= static_eval)
+        return;
+    int bonus = clamp_score((score - static_eval) * depth / 8, -256, 256);
+    int scaled = 8 * *entry;
+    scaled += bonus - scaled * abs(bonus) / 1024;
+    *entry = (signed char)clamp_score(scaled / 8, -128, 127);
+}
+
 static int search_static_eval(const struct Position *position, int optimism,
                               struct SearchStats *stats)
 {
@@ -2040,14 +2107,14 @@ static int negamax(const struct Position *position, int depth, int ply, int node
 /* The common node entry has already checked for mate, draws and the ply limit.
    It owns the legal move list for this position until quiescence returns. */
 static int quiescence(const struct Position *position, struct Move moves[], int count,
-                      int ply, int alpha, int beta, int in_check, int static_eval,
+                      int ply, int alpha, int beta, int in_check, int uncorrected_eval,
                       int previous_to, const struct Move *preferred,
                       struct PositionHistory *history, struct MoveHints *hints,
                       struct SearchStats *stats, struct SearchResult *result)
 {
     result->score = -INFINITE_SCORE;
     if (!in_check) {
-        result->score = stand_pat_score(stats->table, position, ply, static_eval);
+        result->score = stand_pat_score(stats->table, position, ply, stats->static_eval_at_ply[ply]);
 #ifdef TRACE_SEARCH_MOVES
         /* Trace the horizon after a root move and its reply. */
         if (ply == 2)
@@ -2112,7 +2179,7 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
         enum ScoreBound bound = result->score >= beta ? BOUND_LOWER : BOUND_UPPER;
         if (history != NULL)
             save_quiescence_bound(stats->table, position, ply, history, result->score, bound);
-        save_search_result(stats->table, position, in_check ? NO_STATIC_EVAL : static_eval,
+        save_search_result(stats->table, position, uncorrected_eval,
                            result->score, 0, ply, bound, best_move);
     }
     return 1;
@@ -2226,12 +2293,21 @@ static int negamax(const struct Position *position, int depth, int ply, int node
        carry the last evaluation for this side forward, as the reference does. */
     int earlier_eval = ply >= 2 ? stats->static_eval_at_ply[ply - 2] : INFINITE_SCORE;
     int static_eval = earlier_eval;
+    int uncorrected_eval = NO_STATIC_EVAL;
+    signed char *pawn_entry = NULL;
     /* A full-depth visit can leave an evaluation for a later horizon visit. */
-    if (!in_check)
-        static_eval = search_static_eval(position, optimism, stats);
+    if (!in_check) {
+        uncorrected_eval = search_static_eval(position, optimism, stats);
+        static_eval = uncorrected_eval;
+        if (stats->pawn_history != NULL) {
+            int index = pawn_history_index(position);
+            pawn_entry = &stats->pawn_history->value[position->side_to_move][index];
+            static_eval = corrected_static_eval(uncorrected_eval, *pawn_entry);
+        }
+    }
     stats->static_eval_at_ply[ply] = static_eval;
     if (depth == 0) {
-        int success = quiescence(position, moves, count, ply, alpha, beta, in_check, static_eval,
+        int success = quiescence(position, moves, count, ply, alpha, beta, in_check, uncorrected_eval,
                                  previous_to, preferred, history, hints, stats, result);
         free(moves);
         return success;
@@ -2392,16 +2468,18 @@ static int negamax(const struct Position *position, int depth, int ply, int node
            A history-pruned candidate supplies no evidence about its score. */
         moves[searched_count++] = moves[i];
     }
+    const struct Move *best_move = NULL;
+    if (alpha > starting_alpha)
+        best_move = &result->pv[0];
+    if (pawn_entry != NULL && (best_move == NULL || is_quiet_move(position, *best_move)))
+        learn_pawn_correction(pawn_entry, static_eval, result->score, depth, beta, best_move != NULL);
     if (stats->table != NULL) {
-        const struct Move *best_move = NULL;
-        if (alpha > starting_alpha)
-            best_move = &result->pv[0];
         enum ScoreBound bound = BOUND_UPPER;
         if (result->score >= beta)
             bound = BOUND_LOWER;
         else if (node_type == PV_NODE && best_move != NULL)
             bound = BOUND_EXACT;
-        save_search_result(stats->table, position, in_check ? NO_STATIC_EVAL : static_eval,
+        save_search_result(stats->table, position, uncorrected_eval,
                            result->score, depth, ply, bound, best_move);
     }
     /* A cutoff or a completed improvement supplies a best move. An upper
@@ -2647,7 +2725,8 @@ static int search_iteration(const struct Position *position, int depth,
     }
 }
 
-static void read_go_command(const struct Position *position, const struct PositionHistory *history)
+static void read_go_command(const struct Position *position, const struct PositionHistory *history,
+                            struct PawnCorrectionHistory *pawn_history)
 {
     char *limit = strtok(NULL, " \t\r");
     char *text = strtok(NULL, " \t\r");
@@ -2680,6 +2759,7 @@ static void read_go_command(const struct Position *position, const struct Positi
     table.position_count = table.next_position = 0;
     struct SearchStats stats = { 0 };
     stats.table = &table;
+    stats.pawn_history = pawn_history;
     struct SearchResult result;
     for (int current_depth = 1; current_depth <= depth; current_depth++) {
         /* Reuse only the last completed iteration of this go command. */
@@ -2840,6 +2920,7 @@ static int read_command(char *line, int capacity)
 
 int main(void)
 {
+    static struct PawnCorrectionHistory pawn_history;
     struct Position position;
     struct PositionHistory history;
     char line[4096];
@@ -2860,6 +2941,8 @@ int main(void)
             puts("uciok");
         } else if (strcmp(command, "isready") == 0) {
             puts("readyok");
+        } else if (strcmp(command, "ucinewgame") == 0) {
+            memset(&pawn_history, 0, sizeof(pawn_history));
         } else if (strcmp(command, "position") == 0) {
             read_position_command(&position, &history);
         } else if (strcmp(command, "d") == 0) {
@@ -2879,7 +2962,7 @@ int main(void)
         } else if (strcmp(command, "see_test") == 0) {
             read_see_test_command(&position);
         } else if (strcmp(command, "go") == 0) {
-            read_go_command(&position, &history);
+            read_go_command(&position, &history, &pawn_history);
         } else if (strcmp(command, "quit") == 0) {
             break;
         }

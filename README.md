@@ -3778,6 +3778,56 @@ nodes and the reference reports +175 cp in 78 nodes. Both choose e4.
 The reference trace shows one remaining difference after e4 a6. Its
 evaluation starts at +353 and its learned correction adds 11.
 
+## Lesson 79 — Learn an evaluation correction from the pawn structure
+
+Play Nf3 and ...Nf6 from the starting position. Both knights have moved,
+so NNUE sees a different board. All sixteen pawns are still on their
+original squares, and White is on move again. What can White reuse?
+It can reuse a small adjustment learned from earlier searches with
+these pawns. NNUE still evaluates the pieces on their current squares.
+
+The focused C test gives the starting position a deliberately low
+evaluation of −512. A depth-one search finds a quiet move worth 0 with
+the test's material evaluator. The difference is +512. Starting with an
+empty history, the reference arithmetic gives the following values.
+
+| Step | Result in this example |
+| --- | --- |
+| Multiply the error by depth and divide by 8. Limit the bonus to −256 through +256. | 512 × 1 / 8 = 64 |
+| Add the bonus to the scaled entry. Store it in steps of eight. | (0 + 64) / 8 = 8 |
+| Read the entry with the reference's pawn weight. | 10 × (8 × 8) / 128 = +5 |
+
+After the two knight moves, White starts quiescence at +5. Black has its
+own row and still gets zero from this pawn structure. A pawn move selects
+a new index by combining the keys for every remaining pawn and square.
+C scans the 64 squares each time. Each side has 16,384 entries, so different
+pawn structures can occasionally share a slot.
+
+Both main search and quiescence apply the correction when they read a
+static evaluation. The transposition table keeps the evaluation before
+correction, so another visit can apply the latest entry exactly once.
+Only a completed main-search move loop can teach a correction. A node
+in check skips learning, as does a node whose best move was a capture
+or promotion. A lower bound must exceed the estimate to teach an increase.
+A fail-low must fall below the estimate to teach a decrease. Later updates
+also subtract a fraction of the old entry to keep repeated evidence bounded.
+
+To see the lifetime of the table, run these commands from a fresh engine.
+
+```text
+position startpos
+go depth 4
+go depth 1
+ucinewgame
+go depth 1
+```
+
+Look at the three depth-one reports. White chooses e4 in 35 nodes each
+time. The scores are +87, +89 and +87 cp. The second search can use
+what the first search learned. The new-game command clears that memory.
+The reference also learns from minor pieces and from each side's non-pawn
+pieces. This lesson implements the pawn contribution.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
