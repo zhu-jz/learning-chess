@@ -3713,6 +3713,38 @@ Quiescence continues to use its own path-sensitive bounds. The reference
 also updates move histories on some table hits, a separate part of how
 it orders later moves.
 
+## Lesson 77 — Try the table move first
+
+Put a white pawn on d4, black pawns on c5 and e5, and the kings on a1
+and h8. White can capture either pawn. In the material evaluator used by
+the C tests, both captures score zero. A scout with a window of −1 to 0
+can therefore stop as soon as it tries either capture.
+
+| Visit | First capture | Why search chooses it |
+| --- | --- | --- |
+| Depth one, empty table | `d4c5` | It comes first in the ordinary capture order. |
+| Quiescence, with `d4e5` explicitly tried first in the test | `d4e5` | It reaches beta. The entry saves the move and a depth-zero lower bound. |
+| Depth one again | `d4e5` | The saved bound is too shallow to answer. The saved move goes first, and playing it costs one node. |
+
+Lesson 76 asked whether we could return a score. This lesson asks which
+move to play when search must continue. Below the root, `negamax` looks
+up the saved move and matches its starting square, destination and
+promotion choice against the legal list. With a match it can use the
+move as its first choice. A missing or invalid hint leaves the ordinary
+order and the existing depth-reduction rule in effect.
+
+After sorting the moves, `search_move_first` lifts the matching legal
+move to the front and slides the preceding moves over one place. Every
+other move keeps its relative order. The list still contains exactly
+one copy of the move, complete with any castling or en passant details.
+
+The root driver keeps its choice from iterative deepening or a retry.
+Inside the tree, even a saved quiet pawn push can come before captures.
+At the horizon, C can try a saved capture or promotion first. In check,
+it can also try a saved quiet evasion first. The reference offers saved quiet moves to its
+quiescence pruning rules outside check. That is a further difference
+in which moves the two engines search.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

@@ -668,6 +668,69 @@ static void test_table_mate_distance(void)
     }
 }
 
+static void test_table_move_ordering(void)
+{
+    /* Both pawn captures leave equal material. A scout with beta zero
+       stops after the first one, so its PV reveals the order directly. */
+    struct Position position = position_from_fen("7k/8/8/2p1p3/3P4/8/8/K7", "w", "-");
+    static struct SearchTable table;
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    struct SearchResult result;
+    struct Move left = legal_move_named(position, "d4c5");
+    struct Move right = legal_move_named(position, "d4e5");
+    assert(negamax(&position, 1, 1, SCOUT_NODE, -1, 0,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    expect_same_move(result.pv[0], left);
+
+    /* Try the other capture at the horizon. Its depth-zero result is
+       too shallow for the next depth-one cutoff, but the move is legal. */
+    assert(negamax(&position, 0, 1, SCOUT_NODE, -1, 0,
+                   -1, &right, NULL, NULL, &stats, &result));
+    struct TranspositionEntry *entry = find_table_entry(&table, &position);
+    assert(entry != NULL && entry->depth == 0);
+    expect_same_move(entry->move, right);
+    stats.nodes = 0;
+    assert(negamax(&position, 1, 1, SCOUT_NODE, -1, 0,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 1 && result.score == 0 && result.pv_length == 1);
+    expect_same_move(result.pv[0], right);
+
+    /* At the horizon the saved capture also comes first. At the root
+       the driver's explicit choice wins over the same saved move. */
+    stats.nodes = 0;
+    assert(negamax(&position, 0, 1, SCOUT_NODE, -1, 0,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 1 && result.pv_length == 1);
+    expect_same_move(result.pv[0], right);
+    assert(negamax(&position, 1, 0, PV_NODE, -1, 0,
+                   -1, &left, NULL, NULL, &stats, &result));
+    expect_same_move(result.pv[0], left);
+
+    /* A quiet hint can precede both captures in main search. At the
+       unchecked horizon, search still considers just the two captures. */
+    struct Move push = legal_move_named(position, "d4d5");
+    assert(negamax(&position, 1, 0, PV_NODE, -501, -500,
+                   -1, &push, NULL, NULL, &stats, &result));
+    expect_same_move(result.pv[0], push);
+    assert(negamax(&position, 2, 1, SCOUT_NODE, -501, -500,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    expect_same_move(result.pv[0], push);
+    assert(negamax(&position, 0, 1, SCOUT_NODE, -1, 0,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    expect_same_move(result.pv[0], left);
+
+    /* A stale hint cannot keep a depth-one PV visit out of quiescence. */
+    set_start_position(&position);
+    struct Move illegal = legal_move_named(position, "e2e4");
+    illegal.to = illegal.from;
+    save_search_result(&table, &position, 0, 0, 1, 1, BOUND_UPPER, &illegal);
+    stats.nodes = 0;
+    assert(negamax(&position, 1, 1, PV_NODE, -1, 1,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 0 && result.pv_length == 0 && result.score == 0);
+}
+
 static void test_pv_depth_reduction(void)
 {
     /* This quiet position has no quiescence moves. A depth-one PV visit
@@ -1972,6 +2035,7 @@ int main(void)
     test_transposition_entry();
     test_scout_table_cutoff();
     test_table_mate_distance();
+    test_table_move_ordering();
     test_pv_depth_reduction();
     test_mate_distance_pruning();
     test_capture_ordering();

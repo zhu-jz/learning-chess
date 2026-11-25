@@ -1277,8 +1277,8 @@ class UciTests(unittest.TestCase):
     def test_iterative_deepening_uses_the_deepest_result(self):
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\ngo depth 3\n")
         self.expect("info depth 1 seldepth 1 score cp 210 nodes 39 pv d1f1", timeout=60)
-        self.expect("info depth 2 seldepth 2 score cp 210 nodes 72 pv d1f1", timeout=60)
-        self.expect("info depth 3 seldepth 2 score cp 210 nodes 124 pv d1f1", timeout=60)
+        self.expect("info depth 2 seldepth 2 score cp 210 nodes 71 pv d1f1", timeout=60)
+        self.expect("info depth 3 seldepth 2 score cp 210 nodes 127 pv d1f1", timeout=60)
         self.expect("bestmove d1f1")
         self.send("position fen 7k/5K2/8/3Q4/8/8/8/8 b - - 0 1\ngo depth 3\n")
         self.expect("info depth 1 seldepth 1 score cp -1029 nodes 2 pv h8h7", timeout=60)
@@ -1344,8 +1344,8 @@ class UciTests(unittest.TestCase):
         for depth, seldepth, kind, score, nodes, pv in [
                 (1, 1, "cp", 1031, 57, ["g4d4", "h8h7"]),
                 (2, 2, "cp", 1031, 114, ["g4d4", "h8h7"]),
-                (3, 3, "cp", 1031, 251, ["g4d4", "h8h7"]),
-                (4, 3, "mate", 2, 316, ["e6f7", "h8h7", "g4h3"])]:
+                (3, 3, "cp", 1031, 250, ["g4d4", "h8h7"]),
+                (4, 3, "mate", 2, 315, ["e6f7", "h8h7", "g4h3"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), (kind, score, nodes, pv))
         self.expect("bestmove e6f7")
         self.send("position startpos\ngo depth 1\n")
@@ -1361,7 +1361,7 @@ class UciTests(unittest.TestCase):
         # Populate different killer and history hints in a tactical search,
         # then return to startpos. Every iteration must match the fresh search.
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
-        self.expect_search(3, "cp", 210, "d1f1", nodes=124)
+        self.expect_search(3, "cp", 210, "d1f1", nodes=127)
         self.send("position startpos\ngo depth 4\n")
         self.assertEqual([self.read_search_info(depth) for depth in range(1, 5)], first)
         self.expect("bestmove e2e4")
@@ -1489,7 +1489,7 @@ class UciTests(unittest.TestCase):
         # Bxc6 no longer appears to win a whole knight at depth one.
         self.send("position startpos moves e2e4 e7e5 g1f3 b8c6 f1b5 a7a6\n")
         self.expect_search(1, "cp", 91, "b5c6", nodes=57)
-        self.expect_search(2, "cp", 91, "b5c6", nodes=132)
+        self.expect_search(2, "cp", 91, "b5c6", nodes=131)
         self.send("position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\n")
         self.expect_search(3, "cp", 57, "e2a6", nodes=2558)
         self.send("quit\n")
@@ -1565,8 +1565,8 @@ class UciTests(unittest.TestCase):
 
     def test_mate_distance_preserves_longer_mating_lines(self):
         for board, side, score, nodes, pv in [
-                ("7k/8/4K3/8/6Q1/8/8/8", "w", 2, 316, ["e6f7", "h8h7", "g4h3"]),
-                ("8/2Q5/8/8/8/5K2/8/7k", "b", -2, 60, ["h1g1", "c7g3", "g1f1", "g3f2"])]:
+                ("7k/8/4K3/8/6Q1/8/8/8", "w", 2, 315, ["e6f7", "h8h7", "g4h3"]),
+                ("8/2Q5/8/8/8/5K2/8/7k", "b", -2, 58, ["h1g1", "c7g3", "g1f1", "g3f2"])]:
             with self.subTest(side=side):
                 self.send(f"position fen {board} {side} - - 0 1\ngo depth 4\n")
                 reports = [self.read_search_info(depth) for depth in range(1, 5)]

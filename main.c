@@ -1663,21 +1663,27 @@ static void remember_killer(struct MoveHints *hints, int ply, struct Move move)
     hints->killers[ply][0] = move;
 }
 
+static int move_index(const struct Move moves[], int count, const struct Move *hint)
+{
+    if (hint != NULL) {
+        for (int i = 0; i < count; i++)
+            if (same_move(moves[i], *hint))
+                return i;
+    }
+    return -1;
+}
+
 /* Move a matching hint to the front, keeping all other moves in their
-   existing order. Use the freshly generated legal move, not the saved copy. */
+   existing order. The freshly generated move supplies the special-move fields. */
 static void search_move_first(struct Move moves[], int count, const struct Move *preferred)
 {
-    if (preferred == NULL)
+    int i = move_index(moves, count, preferred);
+    if (i <= 0)
         return;
-    for (int i = 0; i < count; i++) {
-        if (same_move(moves[i], *preferred)) {
-            struct Move move = moves[i];
-            for (int j = i; j > 0; j--)
-                moves[j] = moves[j - 1];
-            moves[0] = move;
-            return;
-        }
-    }
+    struct Move move = moves[i];
+    for (int j = i; j > 0; j--)
+        moves[j] = moves[j - 1];
+    moves[0] = move;
 }
 
 /* A pawn attack takes precedence over a minor-piece attack, which takes
@@ -2173,12 +2179,18 @@ static int negamax(const struct Position *position, int depth, int ply, int node
 
     int in_check = is_in_check(position, position->side_to_move);
     int narrow_horizon = depth == 0 && beta == alpha + 1;
+    /* The root driver chooses its own first move. Below the root a
+       matching table move can guide ordering at any saved depth. */
+    if (ply > 0 && preferred == NULL && stats->table != NULL) {
+        const struct Move *saved = find_saved_move(stats->table, position);
+        if (move_index(moves, count, saved) >= 0)
+            preferred = saved;
+    }
     /* At the root we already have a candidate. Below it, an unchecked PV
        node without a preferred move searches one ply less. At depth one
        this enters quiescence on the same board without counting a move. */
     if (depth > 0 && ply > 0 && node_type == PV_NODE && !in_check
-        && preferred == NULL && stats->table != NULL
-        && find_saved_move(stats->table, position) == NULL) {
+        && preferred == NULL && stats->table != NULL) {
         depth--;
 #ifdef TRACE_SEARCH_MOVES
         fprintf(stderr, "pv-reduction ply %d depth %d to %d nodes %llu\n",
