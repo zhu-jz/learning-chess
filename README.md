@@ -3861,6 +3861,42 @@ changes. For example, a bonus of −256 gives a change of −300. From
 +75, the new entry is `75 - 300 - (75 * 300 / 1024)`, or −246.
 The worked test checks that negative update as well as the first one.
 
+## Lesson 81 — What changes when one rook moves?
+
+Give White a king on a1 and a rook on b1. Give Black a king on h8 and
+a rook on g8. White can play Rb2 or Rb3. After either move, Black is
+on turn. The material is level, the board has no pawns or minor pieces,
+and Black's pieces occupy the same squares. Only White's rook square
+distinguishes the two positions.
+
+The reference keeps two more correction entries for Black to consult.
+One describes White's non-pawn pieces, including the white king. The
+other describes Black's non-pawn pieces, including the black king.
+Each piece contributes its color, type and square to its owner's index.
+Each index selects one of 8,192 entries. White has its own pair of
+tables for the positions where White is on turn.
+
+In the C test, give Black's position after Rb2 the same learning bonus
+of +64 used in Lessons 79 and 80. Both non-pawn entries start at zero
+and each stores +64. Search now combines four contributions and divides
+once. The test searches both boards with the material evaluator so the
+adjustment is visible directly in the returned score.
+
+| Black to move after | Pawn contribution | Minor-piece contribution | White non-pawn contribution | Black non-pawn contribution | Total divided by 128 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rb2 | 640 | 525 | 512 | 512 | +17 |
+| Rb3 | 640 | 525 | 0 | 512 | +13 |
+
+The zero after Rb3 comes from a fresh entry for White's pieces. Black's
+rook and king still contribute through the entry learned after Rb2.
+On a later update each entry uses its own previous value. For example,
+a bonus of −256 applied to +64 gives `64 - 256 - (64 * 256 / 1024)`,
+which stores −208.
+
+From the ordinary starting position, C and the reference now evaluate
+the depth-three continuation e4 a6 at +364 internal units. Both report
+e4 at +175 cp. C plays 98 moves in the search and the reference plays 78.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

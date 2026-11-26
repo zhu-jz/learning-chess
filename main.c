@@ -108,11 +108,13 @@ struct SearchTable {
 struct CorrectionHistory {
     signed char pawn[16384];
     short minor[16384];
+    short non_pawn[2][8192]; /* Color of the pieces, then their squares. */
 };
 
 struct CorrectionIndex {
     int pawn;
     int minor;
+    int non_pawn[2];
 };
 
 struct SearchStats {
@@ -1987,27 +1989,36 @@ static void save_search_result(struct SearchTable *table, const struct Position 
         entry->move = *best_move;
 }
 
-/* A position selects one entry for the pawns and one for the knights
-   and bishops. Rebuild both indices from the pieces on the board. */
+/* Rebuild the four history indices from the pieces on the board. */
 static struct CorrectionIndex correction_index(const struct Position *position)
 {
-    struct CorrectionIndex index = { 6954, 0 }; /* Reference keys for empty sets. */
+    struct CorrectionIndex index = { 6954, 0, { 0, 0 } };
     for (int square = 0; square < 64; square++) {
         int piece = position->board[square];
+        if (piece == EMPTY)
+            continue;
         int type = piece_type(piece);
+        int color = piece_color(piece);
+        int key = correction_keys[color][type - WHITE_PAWN][square];
         if (type == WHITE_PAWN)
-            index.pawn ^= correction_keys[piece_color(piece)][0][square];
-        else if (type == WHITE_KNIGHT || type == WHITE_BISHOP)
-            index.minor ^= correction_keys[piece_color(piece)][type - WHITE_PAWN][square];
+            index.pawn ^= key;
+        else {
+            index.non_pawn[color] ^= key % 8192;
+            if (type == WHITE_KNIGHT || type == WHITE_BISHOP)
+                index.minor ^= key;
+        }
     }
     return index;
 }
 
-static int corrected_static_eval(int uncorrected, int pawn_entry, int minor_entry)
+static int corrected_static_eval(int uncorrected, const struct CorrectionHistory *history,
+                                 struct CorrectionIndex index)
 {
-    /* A pawn entry counts in steps of eight. Combine both contributions
-       before dividing so their fractional parts can add up to a unit. */
-    int correction = (10 * (8 * pawn_entry) + 7 * minor_entry) / 128;
+    int pawn = 8 * history->pawn[index.pawn];
+    int minor = history->minor[index.minor];
+    int white = history->non_pawn[WHITE][index.non_pawn[WHITE]];
+    int black = history->non_pawn[BLACK][index.non_pawn[BLACK]];
+    int correction = (10 * pawn + 7 * minor + 8 * (white + black)) / 128;
     return clamp_score(uncorrected + correction, TABLEBASE_LOSS + 1, -TABLEBASE_LOSS - 1);
 }
 
@@ -2032,6 +2043,12 @@ static void update_corrections(struct CorrectionHistory *history, struct Correct
     int minor = history->minor[index.minor];
     int change = bonus * 150 / 128;
     history->minor[index.minor] = (short)(minor + change - minor * abs(change) / 1024);
+
+    for (int color = WHITE; color <= BLACK; color++) {
+        int slot = index.non_pawn[color];
+        int current = history->non_pawn[color][slot];
+        history->non_pawn[color][slot] = (short)(current + bonus - current * abs(bonus) / 1024);
+    }
 }
 
 static int search_static_eval(const struct Position *position, int optimism,
@@ -2300,8 +2317,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         if (stats->corrections != NULL) {
             history_row = &stats->corrections[position->side_to_move];
             index = correction_index(position);
-            static_eval = corrected_static_eval(uncorrected_eval, history_row->pawn[index.pawn],
-                                                history_row->minor[index.minor]);
+            static_eval = corrected_static_eval(uncorrected_eval, history_row, index);
         }
     }
     stats->static_eval_at_ply[ply] = static_eval;

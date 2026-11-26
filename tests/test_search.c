@@ -505,6 +505,7 @@ static void test_position_corrections(void)
     set_start_position(&position);
     struct CorrectionIndex index = correction_index(&position);
     assert(index.pawn == 2985 && index.minor == 13570);
+    assert(index.non_pawn[WHITE] == 4044 && index.non_pawn[BLACK] == 4978);
     static struct CorrectionHistory history[2];
     static struct SearchTable table;
     struct SearchStats stats = { 0 };
@@ -521,16 +522,17 @@ static void test_position_corrections(void)
     assert(find_table_entry(&table, &position)->static_eval == -512);
 
     assert(history[WHITE].minor[index.minor] == 75);
-    assert(corrected_static_eval(0, 8, 75) == 9);
+    assert(history[WHITE].non_pawn[WHITE][4044] == 64);
+    assert(history[WHITE].non_pawn[BLACK][4978] == 64);
+    assert(corrected_static_eval(0, &history[WHITE], index) == 17);
 
-    /* e4 e5 keeps all eight minor pieces on their original squares.
-       White reuses just the minor correction on this branch. */
+    /* After e4 e5 all three entries for non-pawn pieces still match. */
     struct Position pawn_moves = position;
     assert(play_uci_move(&pawn_moves, "e2e4"));
     assert(play_uci_move(&pawn_moves, "e7e5"));
     assert(correction_index(&pawn_moves).minor == index.minor);
     assert(correction_index(&pawn_moves).pawn != index.pawn);
-    search_at_horizon(pawn_moves, 2, -100, 100, 4, &stats);
+    search_at_horizon(pawn_moves, 2, -100, 100, 12, &stats);
 
     assert(play_uci_move(&position, "g1f3"));
     assert(correction_index(&position).pawn == index.pawn);
@@ -555,10 +557,10 @@ static void test_position_corrections(void)
     update_corrections(&history[WHITE], index, bonus);
     assert(history[WHITE].pawn[index.pawn] == -26);
     assert(history[WHITE].minor[index.minor] == -246);
-    assert(corrected_static_eval(0, -26, -246) == -29);
-    assert(corrected_static_eval(0, 1, 8) == 1); /* Round the sum once. */
-    assert(corrected_static_eval(-TABLEBASE_LOSS - 1, 127, 0) == -TABLEBASE_LOSS - 1);
-    assert(corrected_static_eval(TABLEBASE_LOSS + 1, -128, 0) == TABLEBASE_LOSS + 1);
+    assert(history[WHITE].non_pawn[WHITE][4044] == -208);
+    assert(history[WHITE].non_pawn[BLACK][4978] == -208);
+    assert(corrected_static_eval(0, &history[WHITE], index) == -55); /* Round the sum once. */
+    assert(corrected_static_eval(TABLEBASE_LOSS + 1, &history[WHITE], index) == TABLEBASE_LOSS + 1);
 
     /* Winning the queen with Rxg1 says little about the pawn structure. */
     position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
@@ -580,6 +582,30 @@ static void test_position_corrections(void)
     assert(play_uci_move(&position, "b7a8n"));
     assert(correction_index(&position).minor == 13924);
     assert(correction_index(&position).pawn == 6954);
+}
+
+static void test_rook_correction(void)
+{
+    /* Compare two legal choices for the same white rook. In both
+       positions it is Black's turn and neither player can win material. */
+    struct Position root = position_from_fen("6rk/8/8/8/8/8/8/KR6", "w", "-");
+    struct Position second_rank = root;
+    struct Position third_rank = root;
+    assert(play_uci_move(&second_rank, "b1b2"));
+    assert(play_uci_move(&third_rank, "b1b3"));
+    struct CorrectionIndex first = correction_index(&second_rank);
+    struct CorrectionIndex second = correction_index(&third_rank);
+    assert(first.pawn == second.pawn && first.minor == second.minor);
+    assert(first.non_pawn[WHITE] == 5026 && second.non_pawn[WHITE] == 7819);
+    assert(first.non_pawn[BLACK] == 375 && second.non_pawn[BLACK] == 375);
+
+    static struct CorrectionHistory history[2];
+    update_corrections(&history[BLACK], first, 64);
+    struct SearchStats stats = { 0 };
+    stats.corrections = history;
+    search_at_horizon(second_rank, 1, -100, 100, 17, &stats);
+    search_at_horizon(third_rank, 1, -100, 100, 13, &stats);
+    assert(corrected_static_eval(-TABLEBASE_LOSS - 1, &history[BLACK], first) == -TABLEBASE_LOSS - 1);
 }
 
 static void test_stand_pat_score(void)
@@ -2163,6 +2189,7 @@ int main(void)
     test_promotion_averages();
     test_quiescence_bounds();
     test_position_corrections();
+    test_rook_correction();
     test_stand_pat_score();
     test_saved_static_eval();
     test_transposition_entry();

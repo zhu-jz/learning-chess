@@ -1251,7 +1251,7 @@ class UciTests(unittest.TestCase):
 
     def test_start_position_search_and_preservation(self):
         for depth, score, best, nodes in [(1, 87, "e2e4", 35), (2, 87, "e2e4", 56),
-                                          (3, 171, "e2e4", 98), (4, 239, "d2d4", 155)]:
+                                          (3, 175, "e2e4", 98), (4, 246, "d2d4", 136)]:
             self.send("ucinewgame\n")
             self.expect_search(depth, "cp", score, best, nodes)
             self.expect_position(START_POSITION)
@@ -1263,8 +1263,8 @@ class UciTests(unittest.TestCase):
         for depth, seldepth, score, nodes, pv in [
                 (1, 1, 87, 35, ["e2e4"]),
                 (2, 2, 87, 56, ["e2e4"]),
-                (3, 2, 171, 98, ["e2e4"]),
-                (4, 3, 239, 155, ["d2d4", "a7a6"])]:
+                (3, 2, 175, 98, ["e2e4"]),
+                (4, 3, 246, 136, ["d2d4"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), ("cp", score, nodes, pv))
         self.expect("bestmove d2d4")
         self.expect_position(START_POSITION)
@@ -1363,7 +1363,7 @@ class UciTests(unittest.TestCase):
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
         self.expect_search(3, "cp", 282, "d1f1", nodes=116)
         self.send("position startpos\ngo depth 1\n")
-        self.assertEqual(self.read_search_info(1), ("cp", 95, 35, ["e2e4"]))
+        self.assertEqual(self.read_search_info(1), ("cp", 108, 35, ["e2e4"]))
         self.expect("bestmove e2e4")
         self.send("ucinewgame\ngo depth 4\n")
         self.assertEqual([self.read_search_info(depth) for depth in range(1, 5)], first)
@@ -1394,7 +1394,8 @@ class UciTests(unittest.TestCase):
             ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1", 3): (1701, 1717),
             ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1", 3): (1701, 1717),
             ("fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1", 3): (-2029, -2032),
-            ("startpos", 3): (182, 356),
+            ("startpos", 3): (182, 364),
+            ("fen 7k/8/8/3pP3/8/8/8/K7 w - d6 0 1", 3): (297, 298),
             ("fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1", 3): (691, 1777),
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", 1): (-2217, -2568),
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", 3): (-2216, -2630),
