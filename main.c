@@ -1873,6 +1873,8 @@ static int same_table_position(const struct Position *a, const struct Position *
 static struct TranspositionEntry *find_table_entry(struct SearchTable *table,
                                                    const struct Position *position)
 {
+    if (table == NULL)
+        return NULL;
     for (int i = 0; i < table->position_count; i++) {
         if (same_table_position(&table->positions[i].position, position))
             return &table->positions[i];
@@ -1933,14 +1935,11 @@ static int score_from_table(int score, int ply, int halfmove_clock)
     return score;
 }
 
-/* Outside check, quiescence can stand pat. A previous search may have
-   proved a better starting estimate than the static evaluation. */
-static int stand_pat_score(struct SearchTable *table, const struct Position *position,
-                           int ply, int static_eval)
+/* Main search and quiescence can use a previous search to refine their
+   estimate of this position before playing a move. */
+static int score_with_table_bound(const struct TranspositionEntry *entry,
+                                  const struct Position *position, int ply, int static_eval)
 {
-    if (table == NULL)
-        return static_eval;
-    struct TranspositionEntry *entry = find_table_entry(table, position);
     if (entry == NULL || entry->bound == BOUND_NONE)
         return static_eval;
 
@@ -1952,6 +1951,20 @@ static int stand_pat_score(struct SearchTable *table, const struct Position *pos
     if (entry->bound == BOUND_UPPER && score < static_eval)
         return score;
     return static_eval;
+}
+
+/* A scout far below alpha can ask quiescence a narrower question. */
+static int should_razor(const struct TranspositionEntry *entry, const struct Position *position,
+                        int ply, int depth, int alpha, int static_eval, unsigned long long nodes)
+{
+    int estimate = static_eval;
+    /* On a table hit the reference breaks a zero evaluation tie with
+       the node count before consulting the saved bound. */
+    if (entry != NULL && estimate == 0)
+        estimate = nodes % 2 == 0 ? -1 : 1;
+    estimate = score_with_table_bound(entry, position, ply, estimate);
+    int margin = 469 + 307 * depth * depth;
+    return estimate < alpha - margin;
 }
 
 /* A scout asks whether this position can reach beta. */
@@ -2128,7 +2141,8 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
 {
     result->score = -INFINITE_SCORE;
     if (!in_check) {
-        result->score = stand_pat_score(stats->table, position, ply, stats->static_eval_at_ply[ply]);
+        const struct TranspositionEntry *entry = find_table_entry(stats->table, position);
+        result->score = score_with_table_bound(entry, position, ply, stats->static_eval_at_ply[ply]);
 #ifdef TRACE_SEARCH_MOVES
         /* Trace the horizon after a root move and its reply. */
         if (ply == 2)
@@ -2312,12 +2326,25 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     struct CorrectionIndex index;
     /* A full-depth visit can leave an evaluation for a later horizon visit. */
     if (!in_check) {
+        /* Evaluating a new position can create an entry. Remember whether
+           this scout found one before the evaluation. */
+        int scout = depth > 0 && node_type == SCOUT_NODE;
+        const struct TranspositionEntry *entry = NULL;
+        if (scout)
+            entry = find_table_entry(stats->table, position);
         uncorrected_eval = search_static_eval(position, optimism, stats);
         static_eval = uncorrected_eval;
         if (stats->corrections != NULL) {
             history_row = &stats->corrections[position->side_to_move];
             index = correction_index(position);
             static_eval = corrected_static_eval(uncorrected_eval, history_row, index);
+        }
+        if (scout && should_razor(entry, position, ply, depth, alpha, static_eval, stats->nodes)) {
+            /* Re-enter at the horizon on the same board. The normal
+               quiescence entry handles table cutoffs and counts captures. */
+            free(moves);
+            return negamax(position, 0, ply, SCOUT_NODE, alpha - 1, alpha,
+                           previous_to, preferred, history, hints, stats, result);
         }
     }
     stats->static_eval_at_ply[ply] = static_eval;

@@ -740,7 +740,8 @@ static void test_transposition_entry(void)
 
 static void test_scout_table_cutoff(void)
 {
-    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
+    /* Equal rooks keep this scout within the depth-one razoring margin. */
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4r1", "w", "-");
     static struct SearchTable table;
     struct SearchStats stats = { 0 };
     stats.table = &table;
@@ -786,7 +787,7 @@ static void test_scout_table_cutoff(void)
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         position.halfmove_clock = cases[i].clock;
-        save_search_result(&table, &position, -400, 500, cases[i].saved_depth, 1,
+        save_search_result(&table, &position, 0, 500, cases[i].saved_depth, 1,
                            cases[i].bound, NULL);
         stats.nodes = 0;
         int beta = cases[i].beta;
@@ -795,6 +796,78 @@ static void test_scout_table_cutoff(void)
         assert(result.score == 500);
         assert((stats.nodes == 0) == cases[i].cutoff);
     }
+}
+
+static void test_razoring(void)
+{
+    /* White has only king moves and the material evaluation is -900. */
+    struct Position quiet = position_from_fen("7k/5q2/8/8/8/8/8/K7", "w", "-");
+    struct Move king_move = legal_move_named(quiet, "a1b1");
+    static struct SearchTable table;
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    struct SearchResult result;
+    struct {
+        int depth, alpha, node_type;
+        enum ScoreBound bound;
+        int saved_score, expected_depth;
+    } cases[] = {
+        { 1, -124, SCOUT_NODE, BOUND_NONE,     0, 1 }, /* On the margin. */
+        { 1, -123, SCOUT_NODE, BOUND_NONE,     0, 0 }, /* One unit below. */
+        { 2, -123, SCOUT_NODE, BOUND_NONE,     0, 2 }, /* Larger margin. */
+        { 1, -123, PV_NODE,    BOUND_NONE,     0, 1 },
+        { 1, -123, SCOUT_NODE, BOUND_LOWER, -500, 1 },
+        { 1, -124, SCOUT_NODE, BOUND_UPPER, -901, 0 }
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        table.position_count = table.next_position = 0;
+        if (cases[i].bound != BOUND_NONE)
+            save_search_result(&table, &quiet, -900, cases[i].saved_score,
+                               0, 1, cases[i].bound, NULL);
+        stats.nodes = 0;
+        int alpha = cases[i].alpha;
+        assert(negamax(&quiet, cases[i].depth, 1, cases[i].node_type, alpha, alpha + 1,
+                       -1, &king_move, NULL, NULL, &stats, &result));
+        assert(find_table_entry(&table, &quiet)->depth == cases[i].expected_depth);
+        assert((stats.nodes == 0) == (cases[i].expected_depth == 0));
+    }
+
+    /* A learned correction raises -900 above the same -899 threshold. */
+    static struct CorrectionHistory corrections[2];
+    update_corrections(&corrections[WHITE], correction_index(&quiet), 64);
+    stats.corrections = corrections;
+    table.position_count = table.next_position = 0;
+    assert(negamax(&quiet, 1, 1, SCOUT_NODE, -123, -122,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.static_eval_at_ply[1] == -883 && find_table_entry(&table, &quiet)->depth == 1);
+    stats.corrections = NULL;
+
+    /* Rxg1 reaches exactly 500. That is beta in the quiescence window
+       [499, 500], so quiescence saves a depth-zero lower bound. */
+    struct Position capture = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
+    stats.nodes = 0;
+    assert(negamax(&capture, 1, 1, SCOUT_NODE, 500, 501,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 1 && result.score == 500);
+    expect_move(result, "b1g1");
+    struct TranspositionEntry *entry = find_table_entry(&table, &capture);
+    assert(entry->depth == 0 && entry->bound == BOUND_LOWER);
+
+    struct Position checked = position_from_fen("7k/8/5K2/7Q/8/8/8/8", "b", "-");
+    stats.static_eval_at_ply[0] = -900;
+    assert(negamax(&checked, 1, 2, SCOUT_NODE, 1000, 1001,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    expect_move(result, "h8g8");
+    assert(find_table_entry(&table, &checked)->depth == 1);
+
+    /* At the exact zero threshold only a cached zero on an even node
+       becomes -1. An exact searched score takes precedence over that tie. */
+    struct TranspositionEntry cached = { 0 };
+    assert(!should_razor(NULL, &quiet, 1, 1, 776, 0, 0));
+    assert(should_razor(&cached, &quiet, 1, 1, 776, 0, 0));
+    assert(!should_razor(&cached, &quiet, 1, 1, 776, 0, 1));
+    cached.bound = BOUND_EXACT;
+    assert(!should_razor(&cached, &quiet, 1, 1, 776, 0, 0));
 }
 
 static void test_table_mate_distance(void)
@@ -1189,7 +1262,7 @@ static void test_quiet_move_limit(void)
        moves and both pawn pushes survive. */
     position = position_from_fen("6nk/8/8/8/8/8/4P3/K7", "w", "-");
     stats.nodes = 0;
-    assert(negamax(&position, 1, 1, SCOUT_NODE, 1000, 1001,
+    assert(negamax(&position, 1, 1, SCOUT_NODE, 500, 501,
                    -1, NULL, NULL, NULL, &stats, &result));
     assert(stats.nodes == 5);
 
@@ -2194,6 +2267,7 @@ int main(void)
     test_saved_static_eval();
     test_transposition_entry();
     test_scout_table_cutoff();
+    test_razoring();
     test_table_mate_distance();
     test_table_move_ordering();
     test_pv_depth_reduction();

@@ -1331,9 +1331,9 @@ class UciTests(unittest.TestCase):
     def test_root_preference_resets_with_each_go(self):
         # Depth three prefers a king move. A fresh depth one promotes immediately.
         self.send("position fen 7k/4P3/8/8/8/8/8/7K w - - 0 1\n")
-        self.expect_search(3, "cp", 825, "h1g2", nodes=114)
+        self.expect_search(3, "cp", 825, "h1g2", nodes=75)
         self.expect_search(1, "cp", 798, "e7e8q", nodes=13)
-        self.expect_search(3, "cp", 833, "h1g2", nodes=114)
+        self.expect_search(3, "cp", 833, "h1g2", nodes=75)
         self.expect_state({"h1": "K", "e7": "P", "h8": "k"})
         self.send("quit\n")
         self.expect_exit()
@@ -1345,8 +1345,8 @@ class UciTests(unittest.TestCase):
         for depth, seldepth, kind, score, nodes, pv in [
                 (1, 1, "cp", 1035, 57, ["g4d4", "h8h7"]),
                 (2, 2, "cp", 1035, 114, ["g4d4", "h8h7"]),
-                (3, 3, "mate", 2, 248, ["e6f7", "h8h7"]),
-                (4, 4, "mate", 2, 304, ["e6f7", "h8h7", "g4h3"])]:
+                (3, 3, "mate", 2, 235, ["e6f7", "h8h7"]),
+                (4, 4, "mate", 2, 291, ["e6f7", "h8h7", "g4h3"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), (kind, score, nodes, pv))
         self.expect("bestmove e6f7")
         self.send("position startpos\ngo depth 1\n")
@@ -1582,8 +1582,8 @@ class UciTests(unittest.TestCase):
 
     def test_mate_distance_preserves_longer_mating_lines(self):
         for board, side, score, nodes, pv in [
-                ("7k/8/4K3/8/6Q1/8/8/8", "w", 2, 304, ["e6f7", "h8h7", "g4h3"]),
-                ("8/2Q5/8/8/8/5K2/8/7k", "b", -2, 58, ["h1g1", "c7g3", "g1f1", "g3f2"])]:
+                ("7k/8/4K3/8/6Q1/8/8/8", "w", 2, 291, ["e6f7", "h8h7", "g4h3"]),
+                ("8/2Q5/8/8/8/5K2/8/7k", "b", -2, 52, ["h1g1", "c7g3", "g1f1", "g3f2"])]:
             with self.subTest(side=side):
                 self.send(f"ucinewgame\nposition fen {board} {side} - - 0 1\ngo depth 4\n")
                 reports = [self.read_search_info(depth) for depth in range(1, 5)]

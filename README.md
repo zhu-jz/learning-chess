@@ -3897,6 +3897,43 @@ From the ordinary starting position, C and the reference now evaluate
 the depth-three continuation e4 a6 at +364 internal units. Both report
 e4 at +175 cp. C plays 98 moves in the search and the reference plays 78.
 
+## Lesson 82 — When can a scout switch to quiescence?
+
+White has a king on a1. Black has a king on h8 and a queen on f7.
+White can move its king, but has nothing to capture. Our material test
+evaluates this board at −900. How far below alpha must that estimate
+fall before the search can skip the quiet king moves?
+
+The reference calls this decision *razoring*. At a positive-depth scout
+node outside check, it starts with the corrected evaluation and refines
+it with a compatible table bound. It switches to quiescence when
+`estimate < alpha - (469 + 307 * depth * depth)`. All three scores use
+internal units. At depth one the margin is 776. Equality matters here.
+
+| Alpha | Alpha minus margin | What happens with an estimate of −900 |
+| ---: | ---: | --- |
+| −124 | −900 | The estimate equals the threshold. Main search plays king moves. |
+| −123 | −899 | The estimate is below the threshold. Quiescence stands pat at −900 and plays zero moves. |
+
+Quiescence gets the window from `alpha - 1` to `alpha`, on the same
+board and at the same ply. The scout returns the score quiescence finds.
+Consider White's king on a1 and rook on b1 against Black's queen on g1
+and king on h8. White starts at −400. With alpha at +500 and depth one,
+the threshold is −276, so the scout hands the board to quiescence.
+Rxg1 reaches +500 in one node. That reaches the top of the quiescence
+window, and the table records a depth-zero lower bound. A quiet move
+could also help in another position. Skipping those moves is the
+assumption that saves work.
+
+At depth two the margin grows to 1,697. Deeper searches need a larger
+gap to take this shortcut. Principal-variation nodes and positions
+in check continue through their usual search paths.
+
+To see the effect in the UCI engine, try `position fen 7k/4P3/8/8/8/8/8/7K w - - 0 1`
+and `go depth 3` from a fresh game. White still chooses Kg2 at +825 cp.
+The search now visits 75 nodes, down from 114 in Lesson 81. The reference
+promotes immediately with e8=Q, scoring +876 cp in 77 nodes.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
