@@ -499,17 +499,17 @@ static void test_quiescence_bounds(void)
     expect_queen_check_nodes(&checked, 2, &history, &table, -901, -900, 1);
 }
 
-static void test_pawn_corrections(void)
+static void test_position_corrections(void)
 {
     struct Position position;
     set_start_position(&position);
-    int index = pawn_history_index(&position);
-    assert(index == 2985);
-    struct PawnCorrectionHistory history = { 0 };
+    struct CorrectionIndex index = correction_index(&position);
+    assert(index.pawn == 2985 && index.minor == 13570);
+    static struct CorrectionHistory history[2];
     static struct SearchTable table;
     struct SearchStats stats = { 0 };
     stats.table = &table;
-    stats.pawn_history = &history;
+    stats.corrections = history;
 
     /* Give the balanced starting position a known underestimate. At depth
        one a quiet move scores zero. The error of 512 earns a bonus of 64. */
@@ -517,47 +517,69 @@ static void test_pawn_corrections(void)
     struct SearchResult result;
     assert(negamax(&position, 1, 0, PV_NODE, -1000, 1000,
                    -1, NULL, NULL, NULL, &stats, &result));
-    assert(result.score == 0 && history.value[WHITE][index] == 8);
+    assert(result.score == 0 && history[WHITE].pawn[index.pawn] == 8);
     assert(find_table_entry(&table, &position)->static_eval == -512);
 
+    assert(history[WHITE].minor[index.minor] == 75);
+    assert(corrected_static_eval(0, 8, 75) == 9);
+
+    /* e4 e5 keeps all eight minor pieces on their original squares.
+       White reuses just the minor correction on this branch. */
+    struct Position pawn_moves = position;
+    assert(play_uci_move(&pawn_moves, "e2e4"));
+    assert(play_uci_move(&pawn_moves, "e7e5"));
+    assert(correction_index(&pawn_moves).minor == index.minor);
+    assert(correction_index(&pawn_moves).pawn != index.pawn);
+    search_at_horizon(pawn_moves, 2, -100, 100, 4, &stats);
+
     assert(play_uci_move(&position, "g1f3"));
-    assert(pawn_history_index(&position) == index);
+    assert(correction_index(&position).pawn == index.pawn);
     search_at_horizon(position, 1, -100, 100, 0, &stats); /* Black has its own row. */
     assert(play_uci_move(&position, "g8f6"));
+    assert(correction_index(&position).minor == 12835);
     search_at_horizon(position, 2, -100, 100, 5, &stats);
     assert(stats.static_eval_at_ply[2] == 5);
     assert(find_table_entry(&table, &position)->static_eval == 0);
     search_at_horizon(position, 2, -100, 100, 5, &stats);
     assert(stats.static_eval_at_ply[2] == 5);
-    assert(history.value[WHITE][index] == 8);
+    assert(history[WHITE].pawn[index.pawn] == 8);
     assert(play_uci_move(&position, "e2e4"));
-    assert(pawn_history_index(&position) != index);
+    assert(correction_index(&position).pawn != index.pawn);
 
     /* A lower bound below the estimate and an upper bound above it
        leave the entry alone. A lower upper bound teaches a decrease. */
-    signed char entry = 8;
-    learn_pawn_correction(&entry, 100, 90, 2, 90, 1);
-    learn_pawn_correction(&entry, 100, 110, 2, 200, 0);
-    assert(entry == 8);
-    learn_pawn_correction(&entry, 100, -924, 2, 200, 0);
-    assert(entry == -26); /* (64 - 256 - 16) / 8 */
-    assert(corrected_static_eval(0, entry) == -16);
-    assert(corrected_static_eval(-TABLEBASE_LOSS - 1, 127) == -TABLEBASE_LOSS - 1);
-    assert(corrected_static_eval(TABLEBASE_LOSS + 1, -128) == TABLEBASE_LOSS + 1);
+    assert(correction_bonus(100, 90, 2, 90, 1) == 0);
+    assert(correction_bonus(100, 110, 2, 200, 0) == 0);
+    int bonus = correction_bonus(100, -924, 2, 200, 0);
+    assert(bonus == -256);
+    update_corrections(&history[WHITE], index, bonus);
+    assert(history[WHITE].pawn[index.pawn] == -26);
+    assert(history[WHITE].minor[index.minor] == -246);
+    assert(corrected_static_eval(0, -26, -246) == -29);
+    assert(corrected_static_eval(0, 1, 8) == 1); /* Round the sum once. */
+    assert(corrected_static_eval(-TABLEBASE_LOSS - 1, 127, 0) == -TABLEBASE_LOSS - 1);
+    assert(corrected_static_eval(TABLEBASE_LOSS + 1, -128, 0) == TABLEBASE_LOSS + 1);
 
     /* Winning the queen with Rxg1 says little about the pawn structure. */
     position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
-    assert(pawn_history_index(&position) == 6954);
+    assert(correction_index(&position).pawn == 6954);
     assert(negamax(&position, 1, 0, PV_NODE, -1000, 1000,
                    -1, NULL, NULL, NULL, &stats, &result));
     expect_move(result, "b1g1");
-    assert(history.value[WHITE][6954] == 0);
+    assert(history[WHITE].pawn[6954] == 0 && history[WHITE].minor[0] == 0);
 
     position = position_from_fen("7k/8/5K2/7Q/8/8/8/8", "b", "-");
     assert(negamax(&position, 1, 0, PV_NODE, -1000, 1000,
                    -1, NULL, NULL, NULL, &stats, &result));
     expect_move(result, "h8g8");
-    assert(history.value[BLACK][6954] == 0);
+    assert(history[BLACK].pawn[6954] == 0 && history[BLACK].minor[0] == 0);
+
+    /* bxa8=N removes Black's bishop and adds White's knight on a8. */
+    position = position_from_fen("b6k/1P6/8/8/8/8/8/7K", "w", "-");
+    assert(correction_index(&position).minor == 11819);
+    assert(play_uci_move(&position, "b7a8n"));
+    assert(correction_index(&position).minor == 13924);
+    assert(correction_index(&position).pawn == 6954);
 }
 
 static void test_stand_pat_score(void)
@@ -2140,7 +2162,7 @@ int main(void)
     test_aspiration_windows();
     test_promotion_averages();
     test_quiescence_bounds();
-    test_pawn_corrections();
+    test_position_corrections();
     test_stand_pat_score();
     test_saved_static_eval();
     test_transposition_entry();

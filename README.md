@@ -3828,6 +3828,39 @@ what the first search learned. The new-game command clears that memory.
 The reference also learns from minor pieces and from each side's non-pawn
 pieces. This lesson implements the pawn contribution.
 
+## Lesson 80 — What can two positions share after a knight moves?
+
+Go back to the starting position from Lesson 79. In our material test,
+White's quiet move scored 512 internal units above the initial estimate.
+At depth one, that earned a bonus of 64. The search now uses this evidence
+twice. It remembers the pawn structure, and it remembers the squares of
+both sides' knights and bishops. White and Black each have their own entries.
+
+Starting from zero, the pawn entry stores 8. The minor-piece entry
+stores `64 * 150 / 128`, which is 75. On the next visit, search adds
+the two weighted contributions and divides once, rounding toward zero.
+
+| Position with White to move | Matching entries | Adjustment in internal units |
+| --- | --- | ---: |
+| Original board | Pawns and minor pieces | (10 × 8 × 8 + 7 × 75) / 128 = +9 |
+| After Nf3 Nf6 | Pawns | (10 × 8 × 8) / 128 = +5 |
+| After e4 e5 | Minor pieces | (7 × 75) / 128 = +4 |
+
+The second and third rows are separate lines from the starting position.
+The focused test searches both at the quiescence horizon. Each board
+has a material evaluation of zero, so the returned score shows exactly
+which correction carried over.
+
+`correction_index` scans the board once. A pawn contributes its color
+and square to the pawn index. A knight or bishop contributes its color,
+type and square to the minor-piece index. A promotion to a bishop
+therefore changes both indices. The square keys are in `correction_keys.h`.
+
+On later updates, the current minor-piece entry affects how much it
+changes. For example, a bonus of −256 gives a change of −300. From
++75, the new entry is `75 - 300 - (75 * 300 / 1024)`, or −246.
+The worked test checks that negative update as well as the first one.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

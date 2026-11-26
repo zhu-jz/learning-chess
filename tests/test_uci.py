@@ -1251,7 +1251,7 @@ class UciTests(unittest.TestCase):
 
     def test_start_position_search_and_preservation(self):
         for depth, score, best, nodes in [(1, 87, "e2e4", 35), (2, 87, "e2e4", 56),
-                                          (3, 169, "e2e4", 98), (4, 309, "d2d4", 169)]:
+                                          (3, 171, "e2e4", 98), (4, 239, "d2d4", 155)]:
             self.send("ucinewgame\n")
             self.expect_search(depth, "cp", score, best, nodes)
             self.expect_position(START_POSITION)
@@ -1263,8 +1263,8 @@ class UciTests(unittest.TestCase):
         for depth, seldepth, score, nodes, pv in [
                 (1, 1, 87, 35, ["e2e4"]),
                 (2, 2, 87, 56, ["e2e4"]),
-                (3, 2, 169, 98, ["e2e4"]),
-                (4, 3, 309, 169, ["d2d4", "a7a6"])]:
+                (3, 2, 171, 98, ["e2e4"]),
+                (4, 3, 239, 155, ["d2d4", "a7a6"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), ("cp", score, nodes, pv))
         self.expect("bestmove d2d4")
         self.expect_position(START_POSITION)
@@ -1282,8 +1282,8 @@ class UciTests(unittest.TestCase):
         self.expect("info depth 3 seldepth 2 score cp 282 nodes 116 pv d1f1", timeout=60)
         self.expect("bestmove d1f1")
         self.send("position fen 7k/5K2/8/3Q4/8/8/8/8 b - - 0 1\ngo depth 3\n")
-        self.expect("info depth 1 seldepth 1 score cp -1029 nodes 2 pv h8h7", timeout=60)
-        self.expect("info depth 2 seldepth 2 score cp -1029 nodes 3 pv h8h7", timeout=60)
+        self.expect("info depth 1 seldepth 1 score cp -1032 nodes 2 pv h8h7", timeout=60)
+        self.expect("info depth 2 seldepth 2 score cp -1032 nodes 3 pv h8h7", timeout=60)
         self.expect("info depth 3 seldepth 3 score mate -1 nodes 8 pv h8h7 d5h1", timeout=60)
         self.expect("bestmove h8h7")
         self.send("quit\n")
@@ -1324,16 +1324,16 @@ class UciTests(unittest.TestCase):
         # Two consecutive fail-highs shorten the depth-three attempt to
         # depth two and then depth one before the score fits the window.
         self.send("ucinewgame\nposition fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1\n")
-        self.expect_search(3, "cp", 853, "c6d7", nodes=92)
+        self.expect_search(3, "cp", 854, "c6d7", nodes=92)
         self.send("quit\n")
         self.expect_exit()
 
     def test_root_preference_resets_with_each_go(self):
         # Depth three prefers a king move. A fresh depth one promotes immediately.
         self.send("position fen 7k/4P3/8/8/8/8/8/7K w - - 0 1\n")
-        self.expect_search(3, "cp", 817, "h1g2", nodes=114)
-        self.expect_search(1, "cp", 789, "e7e8q", nodes=13)
-        self.expect_search(3, "cp", 817, "h1g2", nodes=114)
+        self.expect_search(3, "cp", 825, "h1g2", nodes=114)
+        self.expect_search(1, "cp", 798, "e7e8q", nodes=13)
+        self.expect_search(3, "cp", 833, "h1g2", nodes=114)
         self.expect_state({"h1": "K", "e7": "P", "h8": "k"})
         self.send("quit\n")
         self.expect_exit()
@@ -1343,8 +1343,8 @@ class UciTests(unittest.TestCase):
         # Depth three reports the mate score with a two-move PV.
         # Depth four plays the final queen move as well.
         for depth, seldepth, kind, score, nodes, pv in [
-                (1, 1, "cp", 1033, 57, ["g4d4", "h8h7"]),
-                (2, 2, "cp", 1033, 114, ["g4d4", "h8h7"]),
+                (1, 1, "cp", 1035, 57, ["g4d4", "h8h7"]),
+                (2, 2, "cp", 1035, 114, ["g4d4", "h8h7"]),
                 (3, 3, "mate", 2, 248, ["e6f7", "h8h7"]),
                 (4, 4, "mate", 2, 304, ["e6f7", "h8h7", "g4h3"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), (kind, score, nodes, pv))
@@ -1355,7 +1355,7 @@ class UciTests(unittest.TestCase):
         self.send("quit\n")
         self.expect_exit()
 
-    def test_pawn_corrections_survive_go_until_new_game(self):
+    def test_corrections_survive_go_until_new_game(self):
         self.send("position startpos\ngo depth 4\n")
         first = [self.read_search_info(depth) for depth in range(1, 5)]
         self.expect("bestmove d2d4")
@@ -1363,7 +1363,7 @@ class UciTests(unittest.TestCase):
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
         self.expect_search(3, "cp", 282, "d1f1", nodes=116)
         self.send("position startpos\ngo depth 1\n")
-        self.assertEqual(self.read_search_info(1), ("cp", 89, 35, ["e2e4"]))
+        self.assertEqual(self.read_search_info(1), ("cp", 95, 35, ["e2e4"]))
         self.expect("bestmove e2e4")
         self.send("ucinewgame\ngo depth 4\n")
         self.assertEqual([self.read_search_info(depth) for depth in range(1, 5)], first)
@@ -1388,11 +1388,14 @@ class UciTests(unittest.TestCase):
             ("fen k7/1Q6/2K5/8/8/8/8/8 b - - 0 1", (0, 0, 0)),
             ("fen k7/8/1QK5/8/8/8/8/8 b - - 0 1", (0, 0, 0)),
         ]
-        # At these horizons the PV stops at a saved bound. Record both the
-        # static evaluation at its tip and the searched score in root units.
-        saved_scores = {
-            ("startpos", 3): (182, 353),
-            ("fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1", 3): (691, 1776),
+        # A history correction or a saved bound can change the horizon score.
+        # Check both the static evaluation and the searched score in root units.
+        searched_scores = {
+            ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1", 3): (1701, 1717),
+            ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1", 3): (1701, 1717),
+            ("fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1", 3): (-2029, -2032),
+            ("startpos", 3): (182, 356),
+            ("fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1", 3): (691, 1777),
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", 1): (-2217, -2568),
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", 3): (-2216, -2630),
         }
@@ -1425,10 +1428,10 @@ class UciTests(unittest.TestCase):
                         fields = self.output.get(timeout=TIMEOUT).split()
                         self.assertEqual(fields[:4], ["info", "string", "eval", "static"])
                         root_score = sign * int(fields[4])
-                        if (position, depth) in saved_scores:
-                            expected_static, saved = saved_scores[position, depth]
+                        if (position, depth) in searched_scores:
+                            expected_static, searched = searched_scores[position, depth]
                             self.assertEqual(root_score, expected_static)
-                            root_score = saved
+                            root_score = searched
                         self.assertEqual(score, int(root_score * 100 / 208))
                     else:
                         self.assertEqual(score, 0)
@@ -1458,9 +1461,9 @@ class UciTests(unittest.TestCase):
             ("fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1",
              "cp", 282, "d1f1"),
             ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1",
-             "cp", 817, "h1g2"),
+             "cp", 825, "h1g2"),
             ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1",
-             "cp", 817, "h8g7"),
+             "cp", 825, "h8g7"),
             ("fen 7k/8/8/3pP3/8/8/8/7K w - d6 17 42",
              "cp", 87, "e5d6"),
             ("fen 7k/8/5KQ1/8/8/8/8/8 w - - 0 1",
@@ -1468,7 +1471,7 @@ class UciTests(unittest.TestCase):
             ("fen 8/8/8/8/8/5kq1/8/7K b - - 0 1",
              "mate", 1, "g3g2"),
             ("fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1",
-             "cp", -975, "h8h7"),
+             "cp", -976, "h8h7"),
         ]
         for position, kind, score, bestmove in fixtures:
             with self.subTest(position=position):
@@ -1492,6 +1495,7 @@ class UciTests(unittest.TestCase):
                 self.send("position fen " + fen + "\n")
                 generated = self.read_moves()
                 for repeat in range(2):
+                    self.send("ucinewgame\n")
                     self.expect_search(2, "cp", score, bestmove)
                     self.assertEqual(self.read_moves(), generated)
         self.send("quit\n")
@@ -1706,7 +1710,7 @@ class UciTests(unittest.TestCase):
         self.send("position startpos moves " + " ".join([cycle] * 30) + " e2e4\ngo depth 2\n")
         reports = [self.read_search_info(depth) for depth in [1, 2]]
         self.expect("bestmove " + reports[-1][3][0])
-        self.send("position fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 61\ngo depth 2\n")
+        self.send("ucinewgame\nposition fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 61\ngo depth 2\n")
         self.assertEqual([self.read_search_info(depth) for depth in [1, 2]], reports)
         self.expect("bestmove " + reports[-1][3][0])
         self.send("quit\n")
