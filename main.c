@@ -30,6 +30,7 @@ struct Position {
     int castling[4];             /* One flag for each enum CastlingRight. */
     int en_passant_square;       /* -1 means there is no target square. */
     int halfmove_clock;          /* Plies since the last pawn move or capture. */
+    int repetition_plies;        /* Known reversible plies since a pawn move, capture, or null move. */
     int fullmove_number;         /* Starts at 1; increases after Black moves. */
 };
 
@@ -187,6 +188,7 @@ static void set_start_position(struct Position *position)
         position->castling[right] = 1;
     position->en_passant_square = -1;
     position->halfmove_clock = 0;
+    position->repetition_plies = 0;
     position->fullmove_number = 1;
 }
 
@@ -291,6 +293,7 @@ static int read_fen(struct Position *position, char *fields[6])
         return 0;
     if (!read_number(fields[5], &position->fullmove_number))
         return 0;
+    position->repetition_plies = 0; /* A FEN supplies no earlier boards. */
     return position->fullmove_number >= 1;
 }
 
@@ -773,10 +776,15 @@ static int apply_move(struct Position *position, struct Move move)
     if (pawn_move && abs(move.to - move.from) == 16)
         position->en_passant_square = (move.from + move.to) / 2;
 
-    if (pawn_move || capture)
+    if (pawn_move || capture) {
         position->halfmove_clock = 0;
-    else
+        position->repetition_plies = 0;
+    } else {
         position->halfmove_clock++;
+        /* At 100 plies the fifty-move rule already settles a search draw. */
+        if (position->repetition_plies < GAME_HISTORY_SIZE)
+            position->repetition_plies++;
+    }
 
     if (position->side_to_move == WHITE) {
         position->side_to_move = BLACK;
@@ -1167,8 +1175,8 @@ static int is_repetition(const struct Position *position, const struct PositionH
         return 0;
     int current = history->count - 1;
     /* Four plies is the shortest return; step by two to keep the same side.
-       Never look past a pawn move or capture on the current search branch. */
-    for (int i = current - 4; i >= 0 && current - i <= position->halfmove_clock; i -= 2) {
+       A pawn move, capture, or search pass starts a new sequence. */
+    for (int i = current - 4; i >= 0 && current - i <= position->repetition_plies; i -= 2) {
         if (history->can_repeat[i]
             && same_repetition_position(position, &history->positions[i]))
             return 1;
@@ -1819,7 +1827,7 @@ static int quiescence_parent_count(const struct Position *position, int ply)
 {
     if (ply <= 1)
         return 0;
-    return position->halfmove_clock < ply - 1 ? position->halfmove_clock : ply - 1;
+    return position->repetition_plies < ply - 1 ? position->repetition_plies : ply - 1;
 }
 
 static int quiescence_cutoff(const struct SearchTable *table, const struct Position *position,
@@ -1835,6 +1843,7 @@ static int quiescence_cutoff(const struct SearchTable *table, const struct Posit
             continue;
         /* Matching the ply preserves mate distance and the recursion limit. */
         if (entry->ply != ply || entry->position.halfmove_clock != position->halfmove_clock
+            || entry->position.repetition_plies != position->repetition_plies
             || !same_repetition_position(&entry->position, position))
             continue;
         int j = 0;
@@ -2100,6 +2109,31 @@ static int search_static_eval(const struct Position *position, int optimism,
     return entry->static_eval;
 }
 
+static void append_search_position(struct PositionHistory *history, const struct Position *child)
+{
+    if (history != NULL) {
+        history->positions[history->count] = *child;
+        history->can_repeat[history->count] = 1;
+        history->count++;
+    }
+}
+
+/* Passing is a search experiment. Use a board copy and one history slot.
+   The caller pops that slot when it returns to the parent. */
+int enter_null_child(const struct Position *parent, struct Position *child,
+                     struct PositionHistory *history)
+{
+    if (parent->halfmove_clock == INT_MAX || is_in_check(parent, parent->side_to_move) != 0)
+        return 0;
+    *child = *parent;
+    child->side_to_move = 1 - parent->side_to_move;
+    child->en_passant_square = -1;
+    child->halfmove_clock++;
+    child->repetition_plies = 0;
+    append_search_position(history, child);
+    return 1;
+}
+
 /* Both searches count a move when they commit to searching its child.
    The caller removes the history entry when the child returns. */
 static int enter_search_child(const struct Position *position, struct Move move,
@@ -2115,11 +2149,7 @@ static int enter_search_child(const struct Position *position, struct Move move,
     move_to_string(move, text);
     fprintf(stderr, "play %llu ply %d %s\n", stats->nodes, ply, text);
 #endif
-    if (history != NULL) {
-        history->positions[history->count] = *child;
-        history->can_repeat[history->count] = 1;
-        history->count++;
-    }
+    append_search_position(history, child);
     if (hints != NULL) {
         int mover = position->board[move.from];
         hints->replies_at_ply[ply + 1] = &hints->continuation[mover][history_destination(move)];

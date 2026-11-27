@@ -147,6 +147,83 @@ static void test_nnue_output(void)
     assert(nnue_raw_score(active, zero) == 53);
 }
 
+static void test_null_move(void)
+{
+    /* Black can capture en passant on d3. Passing lets that right expire. */
+    char *fields[6] = { "r3k2r/8/8/8/3Pp3/8/8/R3K2R", "b", "KQkq", "d3", "0", "42" };
+    struct Position parent, child;
+    assert(read_fen(&parent, fields));
+    struct Move capture = legal_move_named(parent, "e4d3");
+    assert(capture.en_passant_capture_square != -1);
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &parent);
+    assert(enter_null_child(&parent, &child, &history));
+    assert(child.side_to_move == WHITE && child.en_passant_square == -1);
+    assert(child.halfmove_clock == 1 && child.fullmove_number == 42);
+    assert(child.repetition_plies == 0 && history.count == 2);
+    assert(memcmp(child.board, parent.board, sizeof(child.board)) == 0);
+    assert(memcmp(child.castling, parent.castling, sizeof(child.castling)) == 0);
+    /* The same board can also be reached by a real move. A cached
+       quiescence result must respect the different repetition history. */
+    static struct SearchTable table;
+    int score;
+    save_quiescence_bound(&table, &child, 1, &history, 20, BOUND_LOWER);
+    assert(quiescence_cutoff(&table, &child, 1, &history, 9, 10, &score) && score == 20);
+    struct Position ordinary = child;
+    ordinary.repetition_plies = 1;
+    assert(!quiescence_cutoff(&table, &ordinary, 1, &history, 9, 10, &score));
+    history.count--;
+    assert(parent.side_to_move == BLACK && parent.en_passant_square == 19);
+    assert(parent.halfmove_clock == 0 && parent.fullmove_number == 42);
+    assert(play_uci_move(&parent, "e4d3"));
+
+    /* At 99 plies a pass reaches the fifty-move draw with zero played nodes. */
+    parent = position_from_fen("7k/8/8/8/8/8/8/K2Q4", "w", "-");
+    parent.halfmove_clock = 99;
+    assert(enter_null_child(&parent, &child, NULL));
+    assert(child.side_to_move == BLACK && child.halfmove_clock == 100);
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    assert(negamax(&child, 1, 1, SCOUT_NODE, 0, 1, -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == 0 && result.pv_length == 0 && stats.nodes == 0);
+
+    parent.halfmove_clock = INT_MAX;
+    assert(!enter_null_child(&parent, &child, &history));
+    parent = position_from_fen("r6k/8/8/8/8/8/8/K7", "w", "-");
+    assert(!enter_null_child(&parent, &child, &history));
+    assert(history.count == 1 && child.halfmove_clock == 100);
+}
+
+static void test_repetition_after_null_move(void)
+{
+    struct Position parent = position_from_fen("7k/8/8/8/8/8/8/K7", "w", "-");
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &parent);
+    /* Both kings return home in four plies, then in five. Black is on turn. */
+    const char *game[] = { "a1b1", "h8g8", "b1a1", "g8h8",
+                           "a1b1", "h8g8", "b1b2", "g8h8", "b2a1" };
+    for (int i = 0; i < 9; i++) {
+        assert(play_uci_move(&parent, game[i]));
+        remember_position(&history, &parent);
+    }
+    prepare_repetition_history(&history);
+    struct Position child;
+    assert(enter_null_child(&parent, &child, &history));
+    assert(history.can_repeat[4] && same_repetition_position(&child, &history.positions[4]));
+    assert(child.halfmove_clock == 10 && !is_repetition(&child, &history));
+
+    /* Four real moves can repeat the board immediately after the pass.
+       The first move also matches an older board across the pass. */
+    for (int i = 0; i < 4; i++) {
+        assert(play_uci_move(&child, game[i]));
+        append_search_position(&history, &child);
+        if (i == 0)
+            assert(history.can_repeat[5] && same_repetition_position(&child, &history.positions[5]));
+        assert(child.repetition_plies == i + 1);
+        assert(is_repetition(&child, &history) == (i == 3));
+    }
+}
+
 static void test_repetition(void)
 {
     struct Position a = position_from_fen("4r2k/8/8/8/8/8/8/KN6", "w", "-");
@@ -202,7 +279,7 @@ static void test_repetition(void)
     assert(success && result.score == 0 && result.pv_length == 0 && stats.nodes == 0);
     assert(stats.deepest_pv_ply == 0);
     assert(history.count == 6);
-    a.halfmove_clock = 0;
+    a.repetition_plies = 0;
     assert(!is_repetition(&a, &history));
 
     /* Game history requires an earlier occurrence before a row is eligible. */
@@ -2330,6 +2407,8 @@ int main(void)
 
     test_nnue_output();
     test_repetition();
+    test_null_move();
+    test_repetition_after_null_move();
     test_selective_depth();
     test_principal_variation_search();
     test_first_root_cutoff();

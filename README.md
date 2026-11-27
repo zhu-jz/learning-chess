@@ -3965,6 +3965,37 @@ Try `position startpos` and `go depth 3` from a fresh game. Both engines
 choose `e2e4` at +175 cp and visit 78 nodes. The opening comparison
 checks the move and ply of every one of those visits.
 
+## Lesson 84 — What changes when search passes the turn?
+
+A null move lets search ask, “What could my opponent do if I gave them
+the turn?” Suppose White has just played d2–d4 beside a black pawn on e4.
+Black could capture on d3 en passant. If Black passes, it becomes White’s
+turn, every piece stays on its square, and the en passant opportunity expires.
+The original board still lets Black play e4xd3 when search returns to it.
+
+`enter_null_child` copies the parent position, switches the side to move,
+clears the en passant target, and advances the halfmove clock. The game’s
+fullmove number and castling rights carry over. Search records the child
+in its temporary position history. Discarding the copy and popping one
+history entry returns to the parent. The pass itself costs zero played nodes.
+
+The two counters have different jobs. Suppose nine quiet moves have been
+played and Black passes. The fifty-move clock reaches ten. The repetition
+lookback starts at zero because an earlier board belongs to the line before
+the hypothetical pass. If both kings step away and back, a new repetition
+is possible entirely within this branch.
+
+| In the worked king example | Halfmove clock | Plies available for repetition | Repetition? |
+| --- | ---: | ---: | --- |
+| Immediately after the pass | 10 | 0 | No |
+| After White plays Kb1 | 11 | 1 | No |
+| After Kb1, ...Kg8, Ka1, ...Kh8 | 14 | 4 | Yes |
+
+`test_repetition_after_null_move` builds the move history on both sides
+of that boundary. The C engine and the Python reference first detect the
+repeat on the fourth real move after the pass. The focused tests exercise
+the pass directly. Choosing when a scout should try it is the next lesson.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
