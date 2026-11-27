@@ -657,6 +657,81 @@ static void test_quiescence_move_selection(void)
     expect_move(result, "h8g8");
 }
 
+static void test_quiescence_futility(void)
+{
+    /* cxd4 is the only capture. The test evaluator gives zero for equal
+       material. In reference units the margin plus one pawn is 139 + 208. */
+    struct Position position = position_from_fen("7k/8/8/8/3p4/2P5/8/K7", "w", "-");
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    int d4 = 27;
+    assert(negamax(&position, -1, 1, PV_NODE, 346, 347, -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 1 && result.score == 100);
+    stats.nodes = 0;
+    assert(negamax(&position, -1, 1, PV_NODE, 347, 348, -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 0 && result.score == 347 && result.pv_length == 0);
+
+    /* On the very same board, a preceding move to d4 makes this a recapture. */
+    assert(negamax(&position, -1, 1, PV_NODE, 347, 348, d4, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 1 && result.score == 100);
+
+    /* A table bound can raise stand pat. The futility base still uses zero. */
+    static struct SearchTable table;
+    stats.table = &table;
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &position);
+    save_search_result(&table, &position, 0, 80, 0, 1, BOUND_LOWER, 0, NULL);
+    stats.nodes = 0;
+    assert(negamax(&position, -1, 1, PV_NODE, 347, 348, -1, NULL, &history, NULL, &stats, &result));
+    assert(stats.nodes == 0 && result.score == 347);
+    int cached;
+    assert(quiescence_cutoff(&table, &position, 1, -1, -1, &history, 347, 348, &cached));
+    assert(cached == 347);
+    assert(!quiescence_cutoff(&table, &position, 1, -1, d4, &history, 347, 348, &cached));
+
+    /* The reference protects a base of -10000. One point above it,
+       the estimate can take effect again. */
+    save_search_result(&table, &position, -10139, 0, 0, 1, BOUND_NONE, 0, NULL);
+    assert(negamax(&position, -1, 1, PV_NODE, 347, 348, -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 1);
+    save_search_result(&table, &position, -10138, 0, 0, 1, BOUND_NONE, 0, NULL);
+    stats.nodes = 0;
+    assert(negamax(&position, -1, 1, PV_NODE, 347, 348, -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 0 && result.score == -9791);
+    stats.table = NULL;
+
+    /* Defending d4 with a pawn on e5 brings the base down to 39.
+       At equality an even pawn exchange fails the one-point SEE test. */
+    position = position_from_fen("7k/8/8/4p3/3p4/2P5/8/K7", "w", "-");
+    assert(negamax(&position, -1, 1, PV_NODE, 39, 40, -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 0 && result.score == 39 && result.pv_length == 0);
+    assert(negamax(&position, -1, 1, PV_NODE, 38, 39, -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes > 0);
+
+    /* Moving the black king to e5 turns cxd4 into a check. */
+    position = position_from_fen("8/8/8/4k3/3p4/2P5/8/K7", "w", "-");
+    stats.nodes = 0;
+    assert(negamax(&position, -1, 1, PV_NODE, 347, 348, -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes > 1);
+
+    /* En passant lands on an empty square, so its victim allowance is zero. */
+    position = position_from_fen("7k/8/8/3pP3/8/8/8/K7", "w", "d6");
+    stats.nodes = 0;
+    assert(negamax(&position, -1, 1, PV_NODE, 347, 348, -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 0 && result.score == 139);
+
+    /* The rook has three undefended pawns to take. Rd4xd6 is the third
+       candidate. A previous move to d6 allows it past the count limit. */
+    position = position_from_fen("7k/8/3p4/8/1p1R1p2/8/8/K7", "w", "-");
+    int d6 = 43;
+    for (int recapture = 0; recapture <= 1; recapture++) {
+        stats.nodes = 0;
+        assert(negamax(&position, -1, 1, PV_NODE, 0, 1000, recapture ? d6 : -1,
+                       NULL, NULL, NULL, &stats, &result));
+        assert(result.score == 300 && stats.nodes == (recapture ? 3u : 2u));
+    }
+}
+
 static void test_position_corrections(void)
 {
     struct Position position;
@@ -2590,6 +2665,7 @@ int main(void)
     test_promotion_averages();
     test_quiescence_bounds();
     test_quiescence_move_selection();
+    test_quiescence_futility();
     test_position_corrections();
     test_rook_correction();
     test_stand_pat_score();

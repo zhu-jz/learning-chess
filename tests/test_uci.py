@@ -1251,7 +1251,7 @@ class UciTests(unittest.TestCase):
 
     def test_start_position_search_and_preservation(self):
         for depth, score, best, nodes in [(1, 87, "e2e4", 35), (2, 87, "e2e4", 56),
-                                          (3, 175, "e2e4", 78), (4, 199, "e2e4", 111)]:
+                                          (3, 175, "e2e4", 78), (4, 199, "e2e4", 110)]:
             self.send("ucinewgame\n")
             self.expect_search(depth, "cp", score, best, nodes)
             self.expect_position(START_POSITION)
@@ -1264,7 +1264,7 @@ class UciTests(unittest.TestCase):
                 (1, 1, 87, 35, ["e2e4"]),
                 (2, 2, 87, 56, ["e2e4"]),
                 (3, 2, 175, 78, ["e2e4"]),
-                (4, 3, 199, 111, ["e2e4", "a7a6"])]:
+                (4, 3, 199, 110, ["e2e4", "a7a6"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), ("cp", score, nodes, pv))
         self.expect("bestmove e2e4")
         self.expect_position(START_POSITION)
@@ -1279,7 +1279,7 @@ class UciTests(unittest.TestCase):
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\ngo depth 3\n")
         self.expect("info depth 1 seldepth 1 score cp 210 nodes 55 pv d1f1", timeout=60)
         self.expect("info depth 2 seldepth 2 score cp 210 nodes 84 pv d1f1", timeout=60)
-        self.expect("info depth 3 seldepth 2 score cp 253 nodes 133 pv d1e1", timeout=60)
+        self.expect("info depth 3 seldepth 2 score cp 253 nodes 131 pv d1e1", timeout=60)
         self.expect("bestmove d1e1")
         self.send("position fen 7k/5K2/8/3Q4/8/8/8/8 b - - 0 1\ngo depth 3\n")
         self.expect("info depth 1 seldepth 1 score mate -1 nodes 12 pv h8h7", timeout=60)
@@ -1360,7 +1360,7 @@ class UciTests(unittest.TestCase):
         self.expect("bestmove e2e4")
         # Visit another board, then return to the starting pawn structure.
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
-        self.expect_search(3, "cp", 253, "d1e1", nodes=133)
+        self.expect_search(3, "cp", 253, "d1e1", nodes=131)
         self.send("position startpos\ngo depth 1\n")
         self.assertEqual(self.read_search_info(1), ("cp", 99, 38, ["e2e4"]))
         self.expect("bestmove e2e4")
@@ -1372,11 +1372,12 @@ class UciTests(unittest.TestCase):
         self.expect_exit()
 
     def test_principal_variations_can_be_played(self):
+        kiwipete = "fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
         # Each tuple gives the root-side optimism used to evaluate the reported leaf.
         # A later iteration can reuse an evaluation from an earlier iteration.
         positions = [
             ("startpos", (0, 0, 0)),
-            ("fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", (0, 44, 51)),
+            (kiwipete, (0, 60, 66)),
             ("fen 7k/8/8/3pP3/8/8/8/K7 w - d6 0 1", (0, 0, 85)),
             ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1", (0, 0, 0)),
             ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1", (0, 0, 0)),
@@ -1390,6 +1391,9 @@ class UciTests(unittest.TestCase):
         # A history correction or a saved bound can change the horizon score.
         # Check both the static evaluation and the searched score in root units.
         searched_scores = {
+            (kiwipete, 1): (101, 155),
+            (kiwipete, 2): (123, 176),
+            (kiwipete, 3): (125, 178),
             ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1", 3): (1809, 1823),
             ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1", 3): (1809, 1818),
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", 3): (-2404, -2574),
@@ -1464,7 +1468,7 @@ class UciTests(unittest.TestCase):
             ("startpos moves e2e4 e7e5 g1f3 b8c6 f1b5 a7a6",
              "cp", 91, "b5c6"),
             ("fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
-             "cp", 57, "e2a6"),
+             "cp", 85, "e2a6"),
             ("fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1",
              "cp", 253, "d1e1"),
             ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1",
@@ -1511,10 +1515,10 @@ class UciTests(unittest.TestCase):
     def test_quiescence_sees_opening_recaptures(self):
         # Bxc6 no longer appears to win a whole knight at depth one.
         self.send("position startpos moves e2e4 e7e5 g1f3 b8c6 f1b5 a7a6\n")
-        self.expect_search(1, "cp", 91, "b5c6", nodes=51)
-        self.expect_search(2, "cp", 91, "b5c6", nodes=91)
+        self.expect_search(1, "cp", 91, "b5c6", nodes=47)
+        self.expect_search(2, "cp", 91, "b5c6", nodes=85)
         self.send("position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\n")
-        self.expect_search(3, "cp", 57, "e2a6", nodes=2423)
+        self.expect_search(3, "cp", 85, "e2a6", nodes=859)
         self.send("quit\n")
         self.expect_exit()
 

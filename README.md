@@ -4067,6 +4067,38 @@ from a fresh game. Both engines report `mate -1` in 23, 25, and 27
 cumulative nodes at depths one, two, and three. The first report gives
 Black’s forced move `h8h7`. The next two show the mating reply `g5g7` as well.
 
+## Lesson 87 — Could this capture raise alpha?
+
+Put White’s king on a1 and pawn on c3, and Black’s king on h8 and pawn
+on d4. White can play cxd4. With fresh history and zero optimism, both
+engines give White a static evaluation of +78. Quiescence allows 139
+points of uncertainty and 208 for the pawn on d4. Its capture estimate is
+therefore `78 + 139 + 208 = 425`. All numbers here are internal search units.
+
+| One-point search window | What happens to cxd4? | Returned score | Nodes |
+| --- | --- | ---: | ---: |
+| 424 to 425 | The estimate clears alpha. White plays the capture. | 131 | 1 |
+| 425 to 426 | The estimate equals alpha. White skips the capture. | 425 | 0 |
+
+The reference and C give these same results. The second window asks whether
+White can do better than 425. Returning 425 answers that question while
+leaving the exact score unresolved. A skipped move can raise the best
+estimate returned to the caller, but it earns no place in the principal
+variation.
+
+The starting point is the corrected static evaluation plus 139, even if a
+table bound changed the stand-pat score. When the victim’s value would lift
+the estimate above alpha but the starting point alone falls at or below it,
+search asks SEE whether the exchange gains at least one point. If it fails,
+only the starting point contributes. En passant has an empty destination,
+so the reference gives it zero victim value in this calculation.
+
+Only the first two legal candidates get this material test. Later eligible
+candidates are skipped immediately. Checks, promotions, and moves back to
+the previous destination are exempt, even as the third candidate. Positions
+in check also bypass this rule. The focused test uses the same board twice
+to show why the horizon cache must remember the previous destination.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

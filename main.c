@@ -1450,7 +1450,8 @@ static int same_move(struct Move a, struct Move b)
     return a.from == b.from && a.to == b.to && a.promotion == b.promotion;
 }
 
-/* Continuation history uses the rook's starting square for castling. */
+/* The reference encodes castling with the rook's starting square as the
+   destination. History lookups and recapture tests use that square. */
 static int history_destination(struct Move move)
 {
     if (move.rook_from != -1)
@@ -1847,7 +1848,7 @@ static int quiescence_cutoff(const struct SearchTable *table, const struct Posit
             continue;
         /* Matching the ply preserves mate distance and the recursion limit. */
         if (entry->ply != ply || entry->depth != depth
-            || (depth <= RECAPTURES_ONLY && entry->recapture_square != previous_to)
+            || entry->recapture_square != previous_to
             || entry->position.halfmove_clock != position->halfmove_clock
             || entry->position.repetition_plies != position->repetition_plies
             || !same_repetition_position(&entry->position, position))
@@ -2310,13 +2311,39 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
         count = select_quiescence_moves(position, moves, count, depth, previous_to, preferred, hints);
     search_move_first(moves, count, preferred);
     int starting_alpha = alpha;
+    /* Stand pat can use a table bound. The capture margin always starts
+       from the corrected static evaluation of this board. */
+    int futility_base = stats->static_eval_at_ply[ply] + 139;
     for (int i = 0; i < count; i++) {
         struct Move move = moves[i];
+        struct Position child = *position;
+        if (!apply_move(&child, move))
+            return 0;
+        int to = history_destination(move);
+        if (!in_check && result->score > TABLEBASE_LOSS && futility_base > -10000
+            && to != previous_to && move.promotion == EMPTY
+            && !is_in_check(&child, child.side_to_move)) {
+            /* The move list is already legal. Count even candidates skipped
+               earlier in the loop. Only the first two get a material test. */
+            if (i >= 2)
+                continue;
+            int estimate = futility_base + exchange_price(position->board[to]);
+            /* If the victim's price takes us above alpha, check whether
+               the exchange can actually gain even one point. */
+            if (estimate > alpha && futility_base <= alpha && !exchange_reaches(position, move, 1))
+                estimate = futility_base;
+            if (estimate <= alpha) {
+                if (estimate > result->score) {
+                    result->score = estimate;
+                    result->pv_length = 0;
+                }
+                continue;
+            }
+        }
         /* A quiet candidate can still be skipped if both earlier reply
            histories discourage it or the opponent can take too much material. */
         if (!in_check && result->score > TABLEBASE_LOSS && is_quiet_move(position, move)) {
             int piece = position->board[move.from];
-            int to = history_destination(move);
             const struct ReplyHistory *older = NULL;
             if (hints != NULL && ply >= 2)
                 older = hints->replies_at_ply[ply - 1];
@@ -2325,13 +2352,11 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
             if (!exchange_reaches(position, move, -83))
                 continue;
         }
-        struct Position child = *position;
-        if (!apply_move(&child, move)
-            || !enter_search_child(position, move, &child, ply, history, hints, stats))
+        if (!enter_search_child(position, move, &child, ply, history, hints, stats))
             return 0;
         struct SearchResult reply;
         int success = negamax(&child, depth - 1, ply + 1, SCOUT_NODE, -beta, -alpha,
-                              history_destination(move), NULL, history, hints, stats, &reply);
+                              to, NULL, history, hints, stats, &reply);
         if (history != NULL)
             history->count--;
         if (!success)
@@ -2661,17 +2686,17 @@ static int negamax(const struct Position *position, int depth, int ply, int node
                With integer scores, no score lies between alpha and alpha+1.
                Changing sides negates and reverses these window ends. */
             success = negamax(&child, child_depth, ply + 1, SCOUT_NODE, -alpha - 1, -alpha,
-                              moves[i].to, NULL, history, hints, stats, &reply);
+                              to, NULL, history, hints, stats, &reply);
             /* A better move needs its full score and PV. A result at beta
                already proves a cutoff, so it needs no second search. */
             if (success && -reply.score > alpha && -reply.score < beta)
                 success = negamax(&child, child_depth, ply + 1, node_type, -beta, -alpha,
-                                  moves[i].to, NULL, history, hints, stats, &reply);
+                                  to, NULL, history, hints, stats, &reply);
         } else {
             /* The first move uses the whole available window. */
             int child_type = i == 0 ? node_type : SCOUT_NODE;
             success = negamax(&child, child_depth, ply + 1, child_type, -beta, -alpha,
-                              moves[i].to, NULL, history, hints, stats, &reply);
+                              to, NULL, history, hints, stats, &reply);
         }
         /* Pop even on failure, before a cutoff or the next sibling move. */
         if (history != NULL)
