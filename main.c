@@ -85,7 +85,7 @@ struct QuiescenceEntry {
     struct Position parents[MAX_SEARCH_PLY];
 };
 
-enum { NO_STATIC_EVAL = MATE_SCORE + 2 };
+enum { NO_STATIC_EVAL = MATE_SCORE + 2, EVAL_ONLY_DEPTH = -6 };
 
 struct TranspositionEntry {
     struct Position position;
@@ -1876,6 +1876,8 @@ static void save_quiescence_bound(struct SearchTable *table, const struct Positi
 }
 
 enum { SCOUT_NODE, PV_NODE };
+/* Real moves have destinations 0..63. The root uses -1 for no move. */
+enum { NULL_MOVE_TO = -2 };
 
 static int same_table_position(const struct Position *a, const struct Position *b)
 {
@@ -1966,7 +1968,7 @@ static int score_with_table_bound(const struct TranspositionEntry *entry,
     return static_eval;
 }
 
-/* Both early pruning decisions use the same table-adjusted estimate. */
+/* Early pruning decisions use the same table-adjusted estimate. */
 static int pruning_estimate(const struct TranspositionEntry *entry, const struct Position *position,
                             int ply, int static_eval, unsigned long long nodes)
 {
@@ -2120,8 +2122,8 @@ static void append_search_position(struct PositionHistory *history, const struct
 
 /* Passing is a search experiment. Use a board copy and one history slot.
    The caller pops that slot when it returns to the parent. */
-int enter_null_child(const struct Position *parent, struct Position *child,
-                     struct PositionHistory *history)
+static int enter_null_child(const struct Position *parent, struct Position *child,
+                            struct PositionHistory *history)
 {
     if (parent->halfmove_clock == INT_MAX || is_in_check(parent, parent->side_to_move) != 0)
         return 0;
@@ -2176,6 +2178,35 @@ static int negamax(const struct Position *position, int depth, int ply, int node
                    struct MoveHints *hints,
                    struct SearchStats *stats, struct SearchResult *result);
 
+/* Search from the opponent's side with a one-point window. Give the caller
+   the score from its own side again, and restore history even on failure. */
+static int search_after_pass(const struct Position *position, int depth, int ply, int beta,
+                             int estimate, struct PositionHistory *history, struct MoveHints *hints,
+                             struct SearchStats *stats, int *score)
+{
+    struct Position child;
+    if (!enter_null_child(position, &child, history))
+        return 0;
+    int reduction = 4 + depth / 3 + clamp_score((estimate - beta) / 189, 0, 6);
+    int child_depth = depth > reduction ? depth - reduction : 0;
+#ifdef TRACE_SEARCH_MOVES
+    fprintf(stderr, "null-search ply %d depth %d to %d beta %d estimate %d nodes %llu\n",
+            ply, depth, child_depth, beta, estimate, stats->nodes);
+#endif
+    struct SearchResult reply;
+    int success = negamax(&child, child_depth, ply + 1, SCOUT_NODE, -beta, 1 - beta,
+                          NULL_MOVE_TO, NULL, history, hints, stats, &reply);
+    if (history != NULL)
+        history->count--;
+    if (success) {
+        *score = -reply.score;
+#ifdef TRACE_SEARCH_MOVES
+        fprintf(stderr, "null-result ply %d score %d nodes %llu\n", ply, *score, stats->nodes);
+#endif
+    }
+    return success;
+}
+
 /* The common node entry has already checked for mate, draws and the ply limit.
    It owns the legal move list for this position until quiescence returns. */
 static int quiescence(const struct Position *position, struct Move moves[], int count,
@@ -2195,8 +2226,12 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
             fprintf(stderr, "reply-stand-pat %d window %d %d nodes %llu\n",
                     result->score, alpha, beta, stats->nodes);
 #endif
-        if (result->score >= beta)
+        if (result->score >= beta) {
+            if (previous_to == NULL_MOVE_TO && entry == NULL && stats->table != NULL)
+                save_search_result(stats->table, position, uncorrected_eval, result->score,
+                                   EVAL_ONLY_DEPTH, ply, BOUND_LOWER, 0, NULL);
             return 1;
+        }
         if (result->score > alpha)
             alpha = result->score;
     }
@@ -2348,10 +2383,14 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     int narrow_horizon = depth == 0 && beta == alpha + 1;
     /* The root driver chooses its own first move. Below the root a
        matching table move can guide ordering at any saved depth. */
+    struct Move preferred_from_table;
     if (ply > 0 && preferred == NULL && stats->table != NULL) {
         const struct Move *saved = find_saved_move(stats->table, position);
-        if (move_index(moves, count, saved) >= 0)
-            preferred = saved;
+        if (move_index(moves, count, saved) >= 0) {
+            /* A search after a pass may replace the original table slot. */
+            preferred_from_table = *saved;
+            preferred = &preferred_from_table;
+        }
     }
     /* At the root we already have a candidate. Below it, an unchecked PV
        node without a preferred move searches one ply less. At depth one
@@ -2380,7 +2419,12 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     /* A full-depth visit can leave an evaluation for a later horizon visit. */
     if (!in_check) {
         int correction = 0;
-        uncorrected_eval = search_static_eval(position, optimism, stats);
+        /* At the horizon after a pass, a table miss reuses the parent's
+           corrected evaluation from the other player's perspective. */
+        if (depth == 0 && previous_to == NULL_MOVE_TO && entry == NULL)
+            uncorrected_eval = -stats->static_eval_at_ply[ply - 1];
+        else
+            uncorrected_eval = search_static_eval(position, optimism, stats);
         static_eval = uncorrected_eval;
         if (stats->corrections != NULL) {
             history_row = &stats->corrections[position->side_to_move];
@@ -2395,6 +2439,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         }
         if (depth > 0 && node_type == SCOUT_NODE) {
             int estimate = pruning_estimate(entry, position, ply, static_eval, stats->nodes);
+            int improving = static_eval > earlier_eval;
             /* Razoring can hand a low estimate to quiescence. */
             if (estimate < alpha - 469 - 307 * depth * depth) {
                 free(moves);
@@ -2404,13 +2449,33 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             /* A high estimate can finish this scout without playing a move. */
             if (ply > 0 && !stats->pv_at_ply[ply] && depth < 8
                 && estimate >= beta && estimate < 22266) {
-                int improving = static_eval > earlier_eval;
                 int opponent_worsening = static_eval + stats->static_eval_at_ply[ply - 1] > 2;
                 int margin = reverse_futility_margin(depth, improving, opponent_worsening,
                                                      stats->move_stat_at_ply[ply - 1], correction);
                 if (estimate - margin >= beta) {
                     stats->static_eval_at_ply[ply] = static_eval;
                     result->score = estimate;
+                    free(moves);
+                    return 1;
+                }
+            }
+            /* If even a pass can reach beta, this scout can stop. Depths
+               from 14 onward require a separate verification search. */
+            if (ply > 0 && depth < 14 && previous_to != NULL_MOVE_TO
+                && stats->move_stat_at_ply[ply - 1] < 15075
+                && estimate >= beta && estimate >= static_eval
+                && static_eval >= beta - 23 * depth + 201 - 5 * improving
+                && has_non_pawn_material(position)) {
+                int null_score;
+                stats->static_eval_at_ply[ply] = static_eval;
+                if (!search_after_pass(position, depth, ply, beta, estimate, history,
+                                       hints, stats, &null_score)) {
+                    free(moves);
+                    return 0;
+                }
+                if (null_score >= beta) {
+                    /* A hypothetical pass cannot establish a forced win. */
+                    result->score = clamp_score(null_score, -INFINITE_SCORE, -TABLEBASE_LOSS - 1);
                     free(moves);
                     return 1;
                 }

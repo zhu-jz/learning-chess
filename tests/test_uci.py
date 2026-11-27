@@ -1251,7 +1251,7 @@ class UciTests(unittest.TestCase):
 
     def test_start_position_search_and_preservation(self):
         for depth, score, best, nodes in [(1, 87, "e2e4", 35), (2, 87, "e2e4", 56),
-                                          (3, 175, "e2e4", 78), (4, 228, "d2d4", 115)]:
+                                          (3, 175, "e2e4", 78), (4, 199, "e2e4", 106)]:
             self.send("ucinewgame\n")
             self.expect_search(depth, "cp", score, best, nodes)
             self.expect_position(START_POSITION)
@@ -1264,9 +1264,9 @@ class UciTests(unittest.TestCase):
                 (1, 1, 87, 35, ["e2e4"]),
                 (2, 2, 87, 56, ["e2e4"]),
                 (3, 2, 175, 78, ["e2e4"]),
-                (4, 3, 228, 115, ["d2d4"])]:
+                (4, 3, 199, 106, ["e2e4", "a7a6"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), ("cp", score, nodes, pv))
-        self.expect("bestmove d2d4")
+        self.expect("bestmove e2e4")
         self.expect_position(START_POSITION)
         self.send("ucinewgame\ngo depth 2\n")
         self.expect("info depth 1 seldepth 1 score cp 87 nodes 35 pv e2e4", timeout=60)
@@ -1357,16 +1357,16 @@ class UciTests(unittest.TestCase):
     def test_corrections_survive_go_until_new_game(self):
         self.send("position startpos\ngo depth 4\n")
         first = [self.read_search_info(depth) for depth in range(1, 5)]
-        self.expect("bestmove d2d4")
+        self.expect("bestmove e2e4")
         # Visit another board, then return to the starting pawn structure.
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
         self.expect_search(3, "cp", 282, "d1f1", nodes=92)
         self.send("position startpos\ngo depth 1\n")
-        self.assertEqual(self.read_search_info(1), ("cp", 105, 38, ["e2e4"]))
+        self.assertEqual(self.read_search_info(1), ("cp", 99, 38, ["e2e4"]))
         self.expect("bestmove e2e4")
         self.send("ucinewgame\ngo depth 4\n")
         self.assertEqual([self.read_search_info(depth) for depth in range(1, 5)], first)
-        self.expect("bestmove d2d4")
+        self.expect("bestmove e2e4")
         self.expect_position(START_POSITION)
         self.send("quit\n")
         self.expect_exit()
@@ -1504,7 +1504,7 @@ class UciTests(unittest.TestCase):
         self.expect_search(1, "cp", 91, "b5c6", nodes=51)
         self.expect_search(2, "cp", 91, "b5c6", nodes=91)
         self.send("position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\n")
-        self.expect_search(3, "cp", 57, "e2a6", nodes=2533)
+        self.expect_search(3, "cp", 57, "e2a6", nodes=3428)
         self.send("quit\n")
         self.expect_exit()
 

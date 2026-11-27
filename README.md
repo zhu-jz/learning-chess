@@ -3996,6 +3996,42 @@ of that boundary. The C engine and the Python reference first detect the
 repeat on the fourth real move after the pass. The focused tests exercise
 the pass directly. Choosing when a scout should try it is the next lesson.
 
+## Lesson 85 — Can we reach beta even if we pass?
+
+Suppose White has a queen and both sides have a king. The material evaluator
+in the focused test gives White +900. A scout has two plies left. Its
+earlier evaluation was also +900, so the reference asks for a surplus of
+`201 - 23 * 2 = 155` before trying a null move. At beta 745 White can try
+passing. At beta 746 White plays a real move. If the evaluation improved
+since White’s last turn, the required surplus drops by five.
+
+This decision comes after reverse futility pruning. Search can try a pass
+at an unchecked scout below the root when the player has a knight, bishop,
+rook or queen. The previous move must be a real move in the game tree and
+its history score must be below 15075. The table-adjusted estimate must
+reach both beta and the corrected static evaluation.
+
+The pass gives the opponent the window `[-beta, 1 - beta]`. Start the
+depth reduction at four plies, add one for every three plies remaining,
+and add one for each 189 points the estimate exceeds beta, up to six extra.
+At our supported root depths of one through four, the reply goes straight
+to quiescence. On a table miss it starts with the negative of the parent’s
+corrected evaluation and applies the new side’s correction. It can still
+play captures.
+
+Give Black a rook on d8 facing White’s queen on d1. Passing now lets Black
+play ...Rxd1+. Negating the reply gives White −500, well below beta 245.
+White resumes ordinary search and finds Qxd8+. When the pass *does* reach
+beta, the scout returns its score with an empty line. The score is capped
+below the tablebase-win range because a pass cannot prove a forced win.
+The reference adds a verification search from depth 14 onward.
+
+From a fresh starting position, try `go depth 4`. At node 88 C has just
+played d2d4. Black’s scout needs −415 and gets −230 by passing. The node
+counter still reads 88. Both engines choose e2e4 for White. C reports
++199 cp in 106 nodes, and the reference reports +267 cp in 150 nodes.
+Depth three continues to match move for move through all 78 nodes.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

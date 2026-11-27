@@ -950,7 +950,8 @@ static void test_razoring(void)
 static void test_reverse_futility(void)
 {
     /* White is a queen ahead. Hold the ancestor evaluations steady so
-       the full depth-one margin is 180. At beta 720 a scout can stop. */
+       the full depth-one margin is 180. A preceding pass isolates this
+       rule because search cannot try two passes in succession. */
     struct Position position = position_from_fen("7k/8/8/8/8/8/8/K2Q4", "w", "-");
     static struct SearchTable table;
     struct SearchStats stats = { 0 };
@@ -979,7 +980,7 @@ static void test_reverse_futility(void)
         stats.move_stat_at_ply[1] = cases[i].move_stat;
         stats.nodes = 0;
         assert(negamax(&position, 1, 2, cases[i].node_type, cases[i].beta - 1, cases[i].beta,
-                       -1, &step, NULL, NULL, &stats, &result));
+                       NULL_MOVE_TO, &step, NULL, NULL, &stats, &result));
         assert((stats.nodes == 0) == cases[i].cutoff);
         if (cases[i].cutoff) {
             assert(result.score == 900 && result.pv_length == 0);
@@ -1017,10 +1018,99 @@ static void test_reverse_futility(void)
             save_search_result(&table, &position, 900, score, 0, 2, BOUND_LOWER, 0, &mate);
             stats.nodes = 0;
             assert(negamax(&position, depth, 2, SCOUT_NODE, 0, 1,
-                           -1, &mate, NULL, NULL, &stats, &result));
+                           NULL_MOVE_TO, &mate, NULL, NULL, &stats, &result));
             assert((stats.nodes == 0) == (depth == 7 && score == 22265));
         }
     }
+}
+
+static void test_null_move_pruning(void)
+{
+    /* Material gives White +900. At depth two the required surplus is
+       201 - 23 * 2 = 155. A scout can pass at beta 745, or 750 if improving. */
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/K2Q4", "w", "-");
+    struct Move step = legal_move_named(position, "a1b2");
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    int last_square = 63;
+    struct {
+        int beta, earlier_eval, move_stat, previous_to, node_type, cutoff;
+    } cases[] = {
+        { 745, 900, 15074, last_square,  SCOUT_NODE, 1 },
+        { 746, 900,     0, last_square,  SCOUT_NODE, 0 },
+        { 750, 899,     0, last_square,  SCOUT_NODE, 1 },
+        { 751, 899,     0, last_square,  SCOUT_NODE, 0 },
+        { 745, 900, 15075, last_square,  SCOUT_NODE, 0 },
+        { 745, 900,     0, NULL_MOVE_TO, SCOUT_NODE, 0 },
+        { 745, 900,     0, last_square,  PV_NODE,    0 }
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        stats.static_eval_at_ply[0] = cases[i].earlier_eval;
+        stats.static_eval_at_ply[1] = -900;
+        stats.move_stat_at_ply[1] = cases[i].move_stat;
+        stats.nodes = 0;
+        assert(negamax(&position, 2, 2, cases[i].node_type, cases[i].beta - 1, cases[i].beta,
+                       cases[i].previous_to, &step, NULL, NULL, &stats, &result));
+        assert((stats.nodes == 0) == cases[i].cutoff);
+        if (cases[i].cutoff)
+            assert(result.score == 900 && result.pv_length == 0);
+    }
+
+    /* A horizon miss after a pass takes its score from the parent.
+       A hit reads the evaluation saved for the child. */
+    static struct SearchTable table;
+    stats.table = &table;
+    entry_for_position(&table, &position)->static_eval = 880;
+    assert(negamax(&position, 2, 2, SCOUT_NODE, 699, 700, last_square, &step,
+                   NULL, NULL, &stats, &result));
+    assert(result.score == 880 && result.pv_length == 0);
+    struct Position child;
+    assert(enter_null_child(&position, &child, NULL));
+    save_search_result(&table, &child, -860, 0, 0, 3, BOUND_NONE, 0, NULL);
+    assert(negamax(&position, 2, 2, SCOUT_NODE, 699, 700, last_square, &step,
+                   NULL, NULL, &stats, &result));
+    assert(result.score == 860 && result.pv_length == 0);
+
+    /* Even a mate-like table score after the pass supplies an ordinary bound. */
+    save_search_result(&table, &child, -860, -31990, 0, 3, BOUND_UPPER, 0, NULL);
+    assert(negamax(&position, 2, 2, SCOUT_NODE, 699, 700, last_square, &step,
+                   NULL, NULL, &stats, &result));
+    assert(result.score == -TABLEBASE_LOSS - 1 && result.pv_length == 0);
+    /* A bound below the parent's static evaluation rules out the pass,
+       even when both numbers still exceed beta. */
+    save_search_result(&table, &position, 880, 850, 0, 2, BOUND_UPPER, 0, NULL);
+    assert(negamax(&position, 2, 2, SCOUT_NODE, 699, 700, last_square, &step,
+                   NULL, NULL, &stats, &result));
+    assert(result.pv_length > 0);
+
+    /* A king and pawns must play even when the static margin is ample. */
+    position = position_from_fen("7k/8/8/8/8/8/PP6/K7", "w", "-");
+    stats.table = NULL;
+    stats.nodes = 0;
+    assert(negamax(&position, 2, 2, SCOUT_NODE, 39, 40, last_square, NULL,
+                   NULL, NULL, &stats, &result));
+    assert(stats.nodes > 0 && result.pv_length > 0);
+
+    /* Passing allows ...Rxd1+. A failed probe must pop its history slot,
+       and a refuted pass must let White search the real Qxd8+. */
+    position = position_from_fen("3r3k/8/8/8/8/8/8/K2Q4", "w", "-");
+    struct Move capture = legal_move_named(position, "d1d8");
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &position);
+    int pass_score;
+    stats.static_eval_at_ply[2] = 400;
+    stats.nodes = 0;
+    assert(search_after_pass(&position, 2, 2, 245, 400, &history, NULL, &stats, &pass_score));
+    assert(pass_score == -500 && stats.nodes > 0 && history.count == 1);
+    stats.nodes = ULLONG_MAX;
+    assert(!negamax(&position, 2, 2, SCOUT_NODE, 244, 245, last_square, &capture,
+                    &history, NULL, &stats, &result));
+    assert(history.count == 1);
+    stats.nodes = 0;
+    assert(negamax(&position, 2, 2, SCOUT_NODE, 244, 245, last_square, &capture,
+                   &history, NULL, &stats, &result));
+    assert(history.count == 1 && result.score >= 245 && stats.nodes > 1);
+    expect_move(result, "d1d8");
 }
 
 static void test_table_mate_distance(void)
@@ -1727,6 +1817,7 @@ static void test_two_plies_back(void)
     hints.replies_at_ply[1] = older;
     hints.replies_at_ply[2] = last;
     struct SearchStats stats = { 0 };
+    stats.move_stat_at_ply[1] = 15075; /* Require a real move so its reply rows can learn. */
     struct SearchResult result;
     assert(negamax(&position, 3, 2, SCOUT_NODE, -201, -200, a6.to, &h3, NULL, &hints, &stats, &result));
     expect_same_move(result.pv[0], h3);
@@ -2424,6 +2515,7 @@ int main(void)
     test_scout_table_cutoff();
     test_razoring();
     test_reverse_futility();
+    test_null_move_pruning();
     test_table_mate_distance();
     test_table_move_ordering();
     test_pv_depth_reduction();
