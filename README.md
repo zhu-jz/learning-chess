@@ -3934,6 +3934,37 @@ and `go depth 3` from a fresh game. White still chooses Kg2 at +825 cp.
 The search now visits 75 nodes, down from 114 in Lesson 81. The reference
 promotes immediately with e8=Q, scoring +876 cp in 77 nodes.
 
+## Lesson 83 — When can a scout return before playing a move?
+
+A scout asks whether the side to move can reach a target score called beta.
+Suppose White has a king on a1 and a queen on d1 against a lone king on h8.
+The material evaluator used in the focused C test scores this position at
++900. With one ply to search, steady evaluations and neutral history, the
+reference allows a margin of 180. Consider two nearly identical searches.
+
+| Beta | What the scout does |
+| ---: | --- |
+| 720 | Returns +900 immediately because 900 − 180 reaches 720. |
+| 721 | Plays a move because 900 − 180 falls one point short. |
+
+This shortcut is called **reverse futility pruning**. The margin starts at
+180 per remaining ply. It shrinks by 90 if our corrected evaluation improved
+since our last turn, and by another 60 if the current and previous players’
+corrected evaluations sum to more than two. Each evaluation is from the
+perspective of the player to move, so a positive sum favors the current player.
+The previous move’s history score divided by 256 and the absolute size of the
+evaluation correction are added to the margin.
+
+The scout compares beta with the same estimate used for razoring. A saved
+search bound can raise or lower that estimate. The engine uses the shortcut
+only outside check, below depth eight, with an estimate at least beta and
+below 22266. A principal-variation mark also protects a position, even if a
+later visit reaches it as a scout.
+
+Try `position startpos` and `go depth 3` from a fresh game. Both engines
+choose `e2e4` at +175 cp and visit 78 nodes. The opening comparison
+checks the move and ply of every one of those visits.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

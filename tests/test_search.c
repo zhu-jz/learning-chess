@@ -524,7 +524,7 @@ static void test_position_corrections(void)
     assert(history[WHITE].minor[index.minor] == 75);
     assert(history[WHITE].non_pawn[WHITE][4044] == 64);
     assert(history[WHITE].non_pawn[BLACK][4978] == 64);
-    assert(corrected_static_eval(0, &history[WHITE], index) == 17);
+    assert(evaluation_correction(&history[WHITE], index) == 17);
 
     /* After e4 e5 all three entries for non-pawn pieces still match. */
     struct Position pawn_moves = position;
@@ -559,8 +559,8 @@ static void test_position_corrections(void)
     assert(history[WHITE].minor[index.minor] == -246);
     assert(history[WHITE].non_pawn[WHITE][4044] == -208);
     assert(history[WHITE].non_pawn[BLACK][4978] == -208);
-    assert(corrected_static_eval(0, &history[WHITE], index) == -55); /* Round the sum once. */
-    assert(corrected_static_eval(TABLEBASE_LOSS + 1, &history[WHITE], index) == TABLEBASE_LOSS + 1);
+    assert(evaluation_correction(&history[WHITE], index) == -55); /* Round the sum once. */
+    assert(corrected_static_eval(TABLEBASE_LOSS + 1, evaluation_correction(&history[WHITE], index)) == TABLEBASE_LOSS + 1);
 
     /* Winning the queen with Rxg1 says little about the pawn structure. */
     position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
@@ -605,7 +605,7 @@ static void test_rook_correction(void)
     stats.corrections = history;
     search_at_horizon(second_rank, 1, -100, 100, 17, &stats);
     search_at_horizon(third_rank, 1, -100, 100, 13, &stats);
-    assert(corrected_static_eval(-TABLEBASE_LOSS - 1, &history[BLACK], first) == -TABLEBASE_LOSS - 1);
+    assert(corrected_static_eval(-TABLEBASE_LOSS - 1, evaluation_correction(&history[BLACK], first)) == -TABLEBASE_LOSS - 1);
 }
 
 static void test_stand_pat_score(void)
@@ -628,7 +628,7 @@ static void test_stand_pat_score(void)
         { BOUND_EXACT,  40,  40 }, { BOUND_EXACT, -40, -40 }
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        save_search_result(&table, &position, 0, cases[i].saved, 0, 1, cases[i].bound, NULL);
+        save_search_result(&table, &position, 0, cases[i].saved, 0, 1, cases[i].bound, 0, NULL);
         struct SearchResult result = search_at_horizon(position, 1, -100, 100,
                                                        cases[i].expected, &stats);
         assert(stats.nodes == 0 && result.pv_length == 0);
@@ -639,7 +639,7 @@ static void test_stand_pat_score(void)
     /* A lower bound can settle a visit before Rxg1. With a higher beta
        the same board and bound still let White discover the capture. */
     position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
-    save_search_result(&table, &position, -400, 100, 1, 1, BOUND_LOWER, NULL);
+    save_search_result(&table, &position, -400, 100, 1, 1, BOUND_LOWER, 0, NULL);
     struct SearchResult result = search_at_horizon(position, 1, 0, 100, 100, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
     result = search_at_horizon(position, 1, 0, 501, 500, &stats);
@@ -649,7 +649,7 @@ static void test_stand_pat_score(void)
 
     /* Black is in check. Even a high saved score cannot stand in for Kg8. */
     position = position_from_fen("7k/8/5K2/7Q/8/8/8/8", "b", "-");
-    save_search_result(&table, &position, NO_STATIC_EVAL, 100, 1, 1, BOUND_LOWER, NULL);
+    save_search_result(&table, &position, NO_STATIC_EVAL, 100, 1, 1, BOUND_LOWER, 0, NULL);
     result = search_at_horizon(position, 1, -901, 100, -900, &stats);
     assert(stats.nodes == 1);
     expect_move(result, "h8g8");
@@ -788,7 +788,7 @@ static void test_scout_table_cutoff(void)
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         position.halfmove_clock = cases[i].clock;
         save_search_result(&table, &position, 0, 500, cases[i].saved_depth, 1,
-                           cases[i].bound, NULL);
+                           cases[i].bound, 0, NULL);
         stats.nodes = 0;
         int beta = cases[i].beta;
         assert(negamax(&position, 1, 1, SCOUT_NODE, beta - 1, beta,
@@ -823,7 +823,7 @@ static void test_razoring(void)
         table.position_count = table.next_position = 0;
         if (cases[i].bound != BOUND_NONE)
             save_search_result(&table, &quiet, -900, cases[i].saved_score,
-                               0, 1, cases[i].bound, NULL);
+                               0, 1, cases[i].bound, 0, NULL);
         stats.nodes = 0;
         int alpha = cases[i].alpha;
         assert(negamax(&quiet, cases[i].depth, 1, cases[i].node_type, alpha, alpha + 1,
@@ -863,11 +863,87 @@ static void test_razoring(void)
     /* At the exact zero threshold only a cached zero on an even node
        becomes -1. An exact searched score takes precedence over that tie. */
     struct TranspositionEntry cached = { 0 };
-    assert(!should_razor(NULL, &quiet, 1, 1, 776, 0, 0));
-    assert(should_razor(&cached, &quiet, 1, 1, 776, 0, 0));
-    assert(!should_razor(&cached, &quiet, 1, 1, 776, 0, 1));
+    assert(pruning_estimate(NULL, &quiet, 1, 0, 0) == 0);
+    assert(pruning_estimate(&cached, &quiet, 1, 0, 0) == -1);
+    assert(pruning_estimate(&cached, &quiet, 1, 0, 1) == 1);
     cached.bound = BOUND_EXACT;
-    assert(!should_razor(&cached, &quiet, 1, 1, 776, 0, 0));
+    assert(pruning_estimate(&cached, &quiet, 1, 0, 0) == 0);
+}
+
+static void test_reverse_futility(void)
+{
+    /* White is a queen ahead. Hold the ancestor evaluations steady so
+       the full depth-one margin is 180. At beta 720 a scout can stop. */
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/K2Q4", "w", "-");
+    static struct SearchTable table;
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    struct SearchResult result;
+    struct Move step = legal_move_named(position, "a1b2");
+    struct {
+        int beta, own_previous, opponent_previous, move_stat;
+        int node_type, saved_pv, cutoff;
+    } cases[] = {
+        { 720, 900, -900,    0, SCOUT_NODE, 0, 1 },
+        { 721, 900, -900,    0, SCOUT_NODE, 0, 0 },
+        { 810, 899, -900,    0, SCOUT_NODE, 0, 1 }, /* Improving. */
+        { 780, 900, -898,    0, SCOUT_NODE, 0, 0 }, /* Sum equals two. */
+        { 780, 900, -897,    0, SCOUT_NODE, 0, 1 },
+        { 721, 900, -900, -256, SCOUT_NODE, 0, 1 },
+        { 720, 900, -900,  256, SCOUT_NODE, 0, 0 },
+        { 720, 900, -900,    0, PV_NODE,    0, 0 },
+        { 720, 900, -900,    0, SCOUT_NODE, 1, 0 }
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        table.position_count = table.next_position = 0;
+        entry_for_position(&table, &position)->pv = cases[i].saved_pv;
+        stats.static_eval_at_ply[0] = cases[i].own_previous;
+        stats.static_eval_at_ply[1] = cases[i].opponent_previous;
+        stats.move_stat_at_ply[1] = cases[i].move_stat;
+        stats.nodes = 0;
+        assert(negamax(&position, 1, 2, cases[i].node_type, cases[i].beta - 1, cases[i].beta,
+                       -1, &step, NULL, NULL, &stats, &result));
+        assert((stats.nodes == 0) == cases[i].cutoff);
+        if (cases[i].cutoff) {
+            assert(result.score == 900 && result.pv_length == 0);
+            assert(find_table_entry(&table, &position)->bound == BOUND_NONE);
+        }
+    }
+    assert(reverse_futility_margin(2, 1, 1, -255, -17) == 227);
+
+    /* A scout that finishes below beta inherits its parent's PV mark.
+       A later quiescence visit keeps that mark in the table. */
+    table.position_count = table.next_position = 0;
+    stats.pv_at_ply[1] = 1;
+    assert(negamax(&position, 1, 2, SCOUT_NODE, 950, 951,
+                   -1, &step, NULL, NULL, &stats, &result));
+    assert(result.score < 951 && find_table_entry(&table, &position)->pv);
+    assert(negamax(&position, 0, 2, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(find_table_entry(&table, &position)->pv);
+    stats.pv_at_ply[1] = 0;
+
+    /* A depth-zero lower bound raises the pruning estimate to 1000.
+       The path still records the corrected static evaluation of 900. */
+    save_search_result(&table, &position, 900, 1000, 0, 2, BOUND_LOWER, 0, NULL);
+    stats.nodes = 0;
+    assert(negamax(&position, 1, 2, SCOUT_NODE, 819, 820,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 0 && result.score == 1000 && stats.static_eval_at_ply[2] == 900);
+
+    /* A high saved estimate is protected at 22266. At depth eight the
+       rule is disabled too. A legal mate in one keeps both controls short. */
+    position = position_from_fen("7k/8/5KQ1/8/8/8/8/8", "w", "-");
+    struct Move mate = legal_move_named(position, "g6g7");
+    for (int depth = 7; depth <= 8; depth++) {
+        for (int score = 22265; score <= 22266; score++) {
+            save_search_result(&table, &position, 900, score, 0, 2, BOUND_LOWER, 0, &mate);
+            stats.nodes = 0;
+            assert(negamax(&position, depth, 2, SCOUT_NODE, 0, 1,
+                           -1, &mate, NULL, NULL, &stats, &result));
+            assert((stats.nodes == 0) == (depth == 7 && score == 22265));
+        }
+    }
 }
 
 static void test_table_mate_distance(void)
@@ -954,7 +1030,7 @@ static void test_table_move_ordering(void)
     set_start_position(&position);
     struct Move illegal = legal_move_named(position, "e2e4");
     illegal.to = illegal.from;
-    save_search_result(&table, &position, 0, 0, 1, 1, BOUND_UPPER, &illegal);
+    save_search_result(&table, &position, 0, 0, 1, 1, BOUND_UPPER, 0, &illegal);
     stats.nodes = 0;
     assert(negamax(&position, 1, 1, PV_NODE, -1, 1,
                    -1, NULL, NULL, NULL, &stats, &result));
@@ -1575,7 +1651,7 @@ static void test_two_plies_back(void)
     hints.replies_at_ply[2] = last;
     struct SearchStats stats = { 0 };
     struct SearchResult result;
-    assert(negamax(&position, 3, 2, SCOUT_NODE, -5001, -5000, a6.to, &h3, NULL, &hints, &stats, &result));
+    assert(negamax(&position, 3, 2, SCOUT_NODE, -201, -200, a6.to, &h3, NULL, &hints, &stats, &result));
     expect_same_move(result.pv[0], h3);
     assert(last->score[WHITE_PAWN][h3.to] == 6 && older->score[WHITE_PAWN][h3.to] == 7);
     assert(older->score[WHITE_PAWN][a3.to] == 0); /* Never tried after h3 cut off. */
@@ -2268,6 +2344,7 @@ int main(void)
     test_transposition_entry();
     test_scout_table_cutoff();
     test_razoring();
+    test_reverse_futility();
     test_table_mate_distance();
     test_table_move_ordering();
     test_pv_depth_reduction();

@@ -92,6 +92,7 @@ struct TranspositionEntry {
     int static_eval;         /* Before history correction, or NO_STATIC_EVAL. */
     int score;               /* Side-to-move score, with mate distance from this board. */
     int depth;               /* Remaining depth at this visit. */
+    int pv;                  /* This position was marked as part of a principal variation. */
     enum ScoreBound bound;   /* BOUND_NONE until there is a searched score. */
 };
 
@@ -122,6 +123,8 @@ struct SearchStats {
     int deepest_pv_ply;       /* Deepest positive-depth PV node this iteration. */
     struct SearchTable *table;
     struct CorrectionHistory *corrections; /* One history for each side to move. */
+    int pv_at_ply[MAX_SEARCH_PLY + 1];
+    int move_stat_at_ply[MAX_SEARCH_PLY]; /* History score of the move played here. */
     int root_optimism;        /* Opposite sides use opposite signs. */
     int static_eval_at_ply[MAX_SEARCH_PLY]; /* Evaluations on the current path. */
     int root_average[64][64][WHITE_QUEEN + 1]; /* From, to, promotion type (EMPTY for none). */
@@ -1893,6 +1896,7 @@ static struct TranspositionEntry *entry_for_position(struct SearchTable *table,
     entry->position = *position;
     entry->move.from = -1;
     entry->static_eval = NO_STATIC_EVAL;
+    entry->pv = 0;
     entry->score = 0;
     entry->depth = 0;
     entry->bound = BOUND_NONE;
@@ -1953,18 +1957,25 @@ static int score_with_table_bound(const struct TranspositionEntry *entry,
     return static_eval;
 }
 
-/* A scout far below alpha can ask quiescence a narrower question. */
-static int should_razor(const struct TranspositionEntry *entry, const struct Position *position,
-                        int ply, int depth, int alpha, int static_eval, unsigned long long nodes)
+/* Both early pruning decisions use the same table-adjusted estimate. */
+static int pruning_estimate(const struct TranspositionEntry *entry, const struct Position *position,
+                            int ply, int static_eval, unsigned long long nodes)
 {
-    int estimate = static_eval;
-    /* On a table hit the reference breaks a zero evaluation tie with
-       the node count before consulting the saved bound. */
-    if (entry != NULL && estimate == 0)
-        estimate = nodes % 2 == 0 ? -1 : 1;
-    estimate = score_with_table_bound(entry, position, ply, estimate);
-    int margin = 469 + 307 * depth * depth;
-    return estimate < alpha - margin;
+    /* A zero on a table hit uses the reference's alternating draw estimate. */
+    if (entry != NULL && static_eval == 0)
+        static_eval = nodes % 2 == 0 ? -1 : 1;
+    return score_with_table_bound(entry, position, ply, static_eval);
+}
+
+static int reverse_futility_margin(int depth, int improving, int opponent_worsening,
+                                   int previous_move_stat, int correction)
+{
+    int margin = 180 * depth;
+    if (improving)
+        margin -= 90;
+    if (opponent_worsening)
+        margin -= 60;
+    return margin + previous_move_stat / 256 + abs(correction);
 }
 
 /* A scout asks whether this position can reach beta. */
@@ -1990,7 +2001,7 @@ static int scout_table_cutoff(struct SearchTable *table, const struct Position *
 
 static void save_search_result(struct SearchTable *table, const struct Position *position,
                                int static_eval, int score, int depth, int ply, enum ScoreBound bound,
-                               const struct Move *best_move)
+                               int pv, const struct Move *best_move)
 {
     /* Children may have reused the parent's slot. Look it up again on return. */
     struct TranspositionEntry *entry = entry_for_position(table, position);
@@ -1998,6 +2009,7 @@ static void save_search_result(struct SearchTable *table, const struct Position 
     entry->score = score_to_table(score, ply);
     entry->depth = depth;
     entry->bound = bound;
+    entry->pv = pv;
     if (best_move != NULL)
         entry->move = *best_move;
 }
@@ -2024,14 +2036,17 @@ static struct CorrectionIndex correction_index(const struct Position *position)
     return index;
 }
 
-static int corrected_static_eval(int uncorrected, const struct CorrectionHistory *history,
-                                 struct CorrectionIndex index)
+static int evaluation_correction(const struct CorrectionHistory *history, struct CorrectionIndex index)
 {
     int pawn = 8 * history->pawn[index.pawn];
     int minor = history->minor[index.minor];
     int white = history->non_pawn[WHITE][index.non_pawn[WHITE]];
     int black = history->non_pawn[BLACK][index.non_pawn[BLACK]];
-    int correction = (10 * pawn + 7 * minor + 8 * (white + black)) / 128;
+    return (10 * pawn + 7 * minor + 8 * (white + black)) / 128;
+}
+
+static int corrected_static_eval(int uncorrected, int correction)
+{
     return clamp_score(uncorrected + correction, TABLEBASE_LOSS + 1, -TABLEBASE_LOSS - 1);
 }
 
@@ -2139,9 +2154,10 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
                       struct PositionHistory *history, struct MoveHints *hints,
                       struct SearchStats *stats, struct SearchResult *result)
 {
+    const struct TranspositionEntry *entry = find_table_entry(stats->table, position);
+    int saved_pv = entry != NULL && entry->pv;
     result->score = -INFINITE_SCORE;
     if (!in_check) {
-        const struct TranspositionEntry *entry = find_table_entry(stats->table, position);
         result->score = score_with_table_bound(entry, position, ply, stats->static_eval_at_ply[ply]);
 #ifdef TRACE_SEARCH_MOVES
         /* Trace the horizon after a root move and its reply. */
@@ -2208,7 +2224,7 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
         if (history != NULL)
             save_quiescence_bound(stats->table, position, ply, history, result->score, bound);
         save_search_result(stats->table, position, uncorrected_eval,
-                           result->score, 0, ply, bound, best_move);
+                           result->score, 0, ply, bound, saved_pv, best_move);
     }
     return 1;
 }
@@ -2284,7 +2300,14 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             free(moves);
             return 1;
         }
-        if (node_type == SCOUT_NODE && beta == alpha + 1 && stats->table != NULL
+    }
+
+    const struct TranspositionEntry *entry = find_table_entry(stats->table, position);
+    int main_search = depth > 0;
+    if (main_search) {
+        stats->pv_at_ply[ply] = node_type == PV_NODE || (entry != NULL && entry->pv);
+        stats->pv_at_ply[ply + 1] = 0;
+        if (ply > 0 && node_type == SCOUT_NODE && beta == alpha + 1 && stats->table != NULL
             && scout_table_cutoff(stats->table, position, depth, ply, beta, &result->score)) {
             free(moves);
             return 1;
@@ -2326,25 +2349,42 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     struct CorrectionIndex index;
     /* A full-depth visit can leave an evaluation for a later horizon visit. */
     if (!in_check) {
-        /* Evaluating a new position can create an entry. Remember whether
-           this scout found one before the evaluation. */
-        int scout = depth > 0 && node_type == SCOUT_NODE;
-        const struct TranspositionEntry *entry = NULL;
-        if (scout)
-            entry = find_table_entry(stats->table, position);
+        int correction = 0;
         uncorrected_eval = search_static_eval(position, optimism, stats);
         static_eval = uncorrected_eval;
         if (stats->corrections != NULL) {
             history_row = &stats->corrections[position->side_to_move];
             index = correction_index(position);
-            static_eval = corrected_static_eval(uncorrected_eval, history_row, index);
+            correction = evaluation_correction(history_row, index);
+            static_eval = corrected_static_eval(uncorrected_eval, correction);
         }
-        if (scout && should_razor(entry, position, ply, depth, alpha, static_eval, stats->nodes)) {
-            /* Re-enter at the horizon on the same board. The normal
-               quiescence entry handles table cutoffs and counts captures. */
-            free(moves);
-            return negamax(position, 0, ply, SCOUT_NODE, alpha - 1, alpha,
-                           previous_to, preferred, history, hints, stats, result);
+        /* On a main-search miss, the reference saves the raw evaluation
+           together with its PV flag before any early return. */
+        if (main_search && entry == NULL && node_type == PV_NODE && stats->table != NULL) {
+            find_table_entry(stats->table, position)->pv = 1;
+        }
+        if (depth > 0 && node_type == SCOUT_NODE) {
+            int estimate = pruning_estimate(entry, position, ply, static_eval, stats->nodes);
+            /* Razoring can hand a low estimate to quiescence. */
+            if (estimate < alpha - 469 - 307 * depth * depth) {
+                free(moves);
+                return negamax(position, 0, ply, SCOUT_NODE, alpha - 1, alpha,
+                               previous_to, preferred, history, hints, stats, result);
+            }
+            /* A high estimate can finish this scout without playing a move. */
+            if (ply > 0 && !stats->pv_at_ply[ply] && depth < 8
+                && estimate >= beta && estimate < 22266) {
+                int improving = static_eval > earlier_eval;
+                int opponent_worsening = static_eval + stats->static_eval_at_ply[ply - 1] > 2;
+                int margin = reverse_futility_margin(depth, improving, opponent_worsening,
+                                                     stats->move_stat_at_ply[ply - 1], correction);
+                if (estimate - margin >= beta) {
+                    stats->static_eval_at_ply[ply] = static_eval;
+                    result->score = estimate;
+                    free(moves);
+                    return 1;
+                }
+            }
         }
     }
     stats->static_eval_at_ply[ply] = static_eval;
@@ -2419,15 +2459,15 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             free(moves);
             return 0;
         }
+        int piece = position->board[moves[i].from];
+        int to = history_destination(moves[i]);
+        int last = reply_value(replies, piece, to);
+        int two_back = reply_value(two_plies_back, piece, to);
+        int four_back = reply_value(four_plies_back, piece, to);
         /* Below our depth-four root, every child depth is already below
            the reference's reduced-depth limit of four for this test. */
         if (can_prune && hints != NULL && result->score > TABLEBASE_LOSS
             && is_quiet_move(position, moves[i]) && !is_in_check(&child, child.side_to_move)) {
-            int piece = position->board[moves[i].from];
-            int to = history_destination(moves[i]);
-            int last = reply_value(replies, piece, to);
-            int two_back = reply_value(two_plies_back, piece, to);
-            int four_back = reply_value(four_plies_back, piece, to);
             int history_score = 128 * (last + two_back + four_back);
             if (history_score < -3875 * (depth - 1)) {
 #ifdef TRACE_SEARCH_MOVES
@@ -2439,6 +2479,12 @@ static int negamax(const struct Position *position, int depth, int ply, int node
                 continue;
             }
         }
+        /* The child needs the history score of the move that reached it.
+           Missing continuation rows represent the frames before the root. */
+        int main_history = 0;
+        if (hints != NULL)
+            main_history = hints->quiet_history[position->side_to_move][moves[i].from][moves[i].to];
+        stats->move_stat_at_ply[ply] = 128 * (2 * last + two_back + four_back) + 64 * main_history - 4123;
         if (!enter_search_child(position, moves[i], &child, ply, history, hints, stats)) {
             free(moves);
             return 0;
@@ -2517,6 +2563,14 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         int bonus = correction_bonus(static_eval, result->score, depth, beta, best_move != NULL);
         update_corrections(history_row, index, bonus);
     }
+    /* A completed search can inherit the parent's PV mark. A deep
+       cutoff keeps its mark only if the last child was also marked. */
+    if (result->score < beta) {
+        if (ply > 0 && stats->pv_at_ply[ply - 1])
+            stats->pv_at_ply[ply] = 1;
+    } else if (depth > 3 && !stats->pv_at_ply[ply + 1]) {
+        stats->pv_at_ply[ply] = 0;
+    }
     if (stats->table != NULL) {
         enum ScoreBound bound = BOUND_UPPER;
         if (result->score >= beta)
@@ -2524,7 +2578,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         else if (node_type == PV_NODE && best_move != NULL)
             bound = BOUND_EXACT;
         save_search_result(stats->table, position, uncorrected_eval,
-                           result->score, depth, ply, bound, best_move);
+                           result->score, depth, ply, bound, stats->pv_at_ply[ply], best_move);
     }
     /* A cutoff or a completed improvement supplies a best move. An upper
        bound alone does not. A failed child returned before reaching here. */

@@ -1251,7 +1251,7 @@ class UciTests(unittest.TestCase):
 
     def test_start_position_search_and_preservation(self):
         for depth, score, best, nodes in [(1, 87, "e2e4", 35), (2, 87, "e2e4", 56),
-                                          (3, 175, "e2e4", 98), (4, 246, "d2d4", 136)]:
+                                          (3, 175, "e2e4", 78), (4, 228, "d2d4", 115)]:
             self.send("ucinewgame\n")
             self.expect_search(depth, "cp", score, best, nodes)
             self.expect_position(START_POSITION)
@@ -1263,8 +1263,8 @@ class UciTests(unittest.TestCase):
         for depth, seldepth, score, nodes, pv in [
                 (1, 1, 87, 35, ["e2e4"]),
                 (2, 2, 87, 56, ["e2e4"]),
-                (3, 2, 175, 98, ["e2e4"]),
-                (4, 3, 246, 136, ["d2d4"])]:
+                (3, 2, 175, 78, ["e2e4"]),
+                (4, 3, 228, 115, ["d2d4"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), ("cp", score, nodes, pv))
         self.expect("bestmove d2d4")
         self.expect_position(START_POSITION)
@@ -1279,7 +1279,7 @@ class UciTests(unittest.TestCase):
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\ngo depth 3\n")
         self.expect("info depth 1 seldepth 1 score cp 210 nodes 39 pv d1f1", timeout=60)
         self.expect("info depth 2 seldepth 2 score cp 210 nodes 64 pv d1f1", timeout=60)
-        self.expect("info depth 3 seldepth 2 score cp 282 nodes 116 pv d1f1", timeout=60)
+        self.expect("info depth 3 seldepth 2 score cp 282 nodes 92 pv d1f1", timeout=60)
         self.expect("bestmove d1f1")
         self.send("position fen 7k/5K2/8/3Q4/8/8/8/8 b - - 0 1\ngo depth 3\n")
         self.expect("info depth 1 seldepth 1 score cp -1032 nodes 2 pv h8h7", timeout=60)
@@ -1321,32 +1321,31 @@ class UciTests(unittest.TestCase):
         # the draw score found during the depth-two attempt.
         self.send("position fen 7k/8/8/8/8/8/8/K2Q4 b - - 98 1\n")
         self.expect_search(2, "cp", 0, "h8g7", nodes=12)
-        # Two consecutive fail-highs shorten the depth-three attempt to
-        # depth two and then depth one before the score fits the window.
+        # A fail-high shortens the depth-three retry to depth two.
         self.send("ucinewgame\nposition fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1\n")
-        self.expect_search(3, "cp", 854, "c6d7", nodes=92)
+        self.expect_search(3, "cp", 529, "c7c8r", nodes=35)
         self.send("quit\n")
         self.expect_exit()
 
     def test_root_preference_resets_with_each_go(self):
-        # Depth three prefers a king move. A fresh depth one promotes immediately.
-        self.send("position fen 7k/4P3/8/8/8/8/8/7K w - - 0 1\n")
-        self.expect_search(3, "cp", 825, "h1g2", nodes=75)
-        self.expect_search(1, "cp", 798, "e7e8q", nodes=13)
-        self.expect_search(3, "cp", 833, "h1g2", nodes=75)
-        self.expect_state({"h1": "K", "e7": "P", "h8": "k"})
+        # A depth-three search finds Kf7. A new depth one starts from Qd4.
+        self.send("position fen 7k/8/4K3/8/6Q1/8/8/8 w - - 0 1\n")
+        self.expect_search(3, "mate", 2, "e6f7", nodes=197)
+        self.expect_search(1, "cp", 1079, "g4d4", nodes=57)
+        self.expect_search(3, "mate", 2, "e6f7", nodes=215)
+        self.expect_state({"e6": "K", "g4": "Q", "h8": "k"})
         self.send("quit\n")
         self.expect_exit()
 
     def test_selective_depth_on_a_mate_in_two(self):
         self.send("position fen 7k/8/4K3/8/6Q1/8/8/8 w - - 0 1\ngo depth 4\n")
-        # Depth three reports the mate score with a two-move PV.
+        # Depth three reports the mate score after the first king move.
         # Depth four plays the final queen move as well.
         for depth, seldepth, kind, score, nodes, pv in [
                 (1, 1, "cp", 1035, 57, ["g4d4", "h8h7"]),
-                (2, 2, "cp", 1035, 114, ["g4d4", "h8h7"]),
-                (3, 3, "mate", 2, 235, ["e6f7", "h8h7"]),
-                (4, 4, "mate", 2, 291, ["e6f7", "h8h7", "g4h3"])]:
+                (2, 2, "cp", 1035, 98, ["g4d4", "h8h7"]),
+                (3, 3, "mate", 2, 197, ["e6f7"]),
+                (4, 3, "mate", 2, 233, ["e6f7", "h8h7", "g4h3"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), (kind, score, nodes, pv))
         self.expect("bestmove e6f7")
         self.send("position startpos\ngo depth 1\n")
@@ -1361,9 +1360,9 @@ class UciTests(unittest.TestCase):
         self.expect("bestmove d2d4")
         # Visit another board, then return to the starting pawn structure.
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
-        self.expect_search(3, "cp", 282, "d1f1", nodes=116)
+        self.expect_search(3, "cp", 282, "d1f1", nodes=92)
         self.send("position startpos\ngo depth 1\n")
-        self.assertEqual(self.read_search_info(1), ("cp", 108, 35, ["e2e4"]))
+        self.assertEqual(self.read_search_info(1), ("cp", 105, 38, ["e2e4"]))
         self.expect("bestmove e2e4")
         self.send("ucinewgame\ngo depth 4\n")
         self.assertEqual([self.read_search_info(depth) for depth in range(1, 5)], first)
@@ -1379,8 +1378,8 @@ class UciTests(unittest.TestCase):
             ("startpos", (0, 0, 0)),
             ("fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", (0, 44, 51)),
             ("fen 7k/8/8/3pP3/8/8/8/K7 w - d6 0 1", (0, 0, 85)),
-            ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1", (0, 0, 122)),
-            ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1", (0, 0, 122)),
+            ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1", (0, 0, 0)),
+            ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1", (0, 0, 0)),
             ("fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1", (0, 0, 0)),
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", (0, 0, 0)),
             ("fen 7k/8/5KQ1/8/8/8/8/8 w - - 0 1", (0, 136, 136)),
@@ -1391,14 +1390,11 @@ class UciTests(unittest.TestCase):
         # A history correction or a saved bound can change the horizon score.
         # Check both the static evaluation and the searched score in root units.
         searched_scores = {
-            ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1", 3): (1701, 1717),
-            ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1", 3): (1701, 1717),
             ("fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1", 3): (-2029, -2032),
             ("startpos", 3): (182, 364),
             ("fen 7k/8/8/3pP3/8/8/8/K7 w - d6 0 1", 3): (297, 298),
-            ("fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1", 3): (691, 1777),
+            ("fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1", 3): (1004, 1101),
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", 1): (-2217, -2568),
-            ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", 3): (-2216, -2630),
         }
         for position, optimisms in positions:
             with self.subTest(position=position):
@@ -1456,15 +1452,15 @@ class UciTests(unittest.TestCase):
         # not match the fixed material leaves used in lessons 14 through 16.
         fixtures = [
             ("startpos moves e2e4 e7e5 g1f3 b8c6 f1b5 a7a6",
-             "cp", 92, "b5a4"),
+             "cp", 91, "b5c6"),
             ("fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
              "cp", 57, "e2a6"),
             ("fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1",
              "cp", 282, "d1f1"),
             ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1",
-             "cp", 825, "h1g2"),
+             "cp", 789, "e7e8q"),
             ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1",
-             "cp", 825, "h8g7"),
+             "cp", 789, "e2e1q"),
             ("fen 7k/8/8/3pP3/8/8/8/7K w - d6 17 42",
              "cp", 87, "e5d6"),
             ("fen 7k/8/5KQ1/8/8/8/8/8 w - - 0 1",
@@ -1506,9 +1502,9 @@ class UciTests(unittest.TestCase):
         # Bxc6 no longer appears to win a whole knight at depth one.
         self.send("position startpos moves e2e4 e7e5 g1f3 b8c6 f1b5 a7a6\n")
         self.expect_search(1, "cp", 91, "b5c6", nodes=51)
-        self.expect_search(2, "cp", 92, "b5a4", nodes=110)
+        self.expect_search(2, "cp", 91, "b5c6", nodes=91)
         self.send("position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\n")
-        self.expect_search(3, "cp", 57, "e2a6", nodes=2558)
+        self.expect_search(3, "cp", 57, "e2a6", nodes=2533)
         self.send("quit\n")
         self.expect_exit()
 
@@ -1582,8 +1578,8 @@ class UciTests(unittest.TestCase):
 
     def test_mate_distance_preserves_longer_mating_lines(self):
         for board, side, score, nodes, pv in [
-                ("7k/8/4K3/8/6Q1/8/8/8", "w", 2, 291, ["e6f7", "h8h7", "g4h3"]),
-                ("8/2Q5/8/8/8/5K2/8/7k", "b", -2, 52, ["h1g1", "c7g3", "g1f1", "g3f2"])]:
+                ("7k/8/4K3/8/6Q1/8/8/8", "w", 2, 233, ["e6f7", "h8h7", "g4h3"]),
+                ("8/2Q5/8/8/8/5K2/8/7k", "b", -2, 43, ["h1g1", "c7g3", "g1f1", "g3f2"])]:
             with self.subTest(side=side):
                 self.send(f"ucinewgame\nposition fen {board} {side} - - 0 1\ngo depth 4\n")
                 reports = [self.read_search_info(depth) for depth in range(1, 5)]
@@ -1675,8 +1671,8 @@ class UciTests(unittest.TestCase):
             self.send(base + moves + "\n")
             self.expect_search(1, "cp", -34, "b1c3", nodes=10)
         self.send(base + " moves " + cycle + " " + cycle + "\n")
-        for repeat in range(2):
-            self.expect_search(3, "cp", 0, "b1a3", nodes=34)
+        for nodes in [33, 28]:
+            self.expect_search(3, "cp", 0, "b1a3", nodes=nodes)
             self.expect_state({"a1": "K", "b1": "N", "e8": "r", "h8": "k"},
                               halfmove=8, fullmove=5)
         # The same board and clocks in FEN do not supply the preceding moves.
