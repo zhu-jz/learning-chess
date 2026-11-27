@@ -4032,6 +4032,41 @@ counter still reads 88. Both engines choose e2e4 for White. C reports
 +199 cp in 106 nodes, and the reference reports +267 cp in 150 nodes.
 Depth three continues to match move for move through all 78 nodes.
 
+## Lesson 86 — When does quiescence try a quiet check?
+
+Give Black a king on h8 and White a king on f6 and a queen on g5. Black
+has just one legal move, Kh7. A depth-one search reaches its horizon
+immediately after that move. White can now play Qg7 mate. The queen moves
+to an empty square, so a search that considered only captures would miss it.
+
+Quiescence starts at depth zero and subtracts one for every move it plays.
+The depth controls which candidates it generates when the player is outside
+check.
+
+| Quiescence depth | Generated candidates |
+| --- | --- |
+| 0 | Captures and queen promotions, followed by quiet checks in generation order |
+| −1 through −4 | Captures and queen promotions |
+| −5 and below | Captures and queen promotions landing on the previous move’s destination |
+
+A legal table move gets the first turn at any depth. A player in check
+gets all legal evasions. The quiet-check stage includes discovered checks.
+For example, moving a knight off the h-file can uncover a rook’s attack
+on the king. Castling belongs to the ordinary quiet stage. Quiescence can
+receive a checking castle through the table-move exception.
+
+Selecting a candidate gives search a chance to try it. Two negative
+continuation-history entries can rule out a quiet check, as can an exchange
+that loses too much material. The horizon cache records the quiescence
+depth and, for recaptures, the target square. A score obtained while
+searching only recaptures on c3 answers a different question from one
+obtained while searching only recaptures on e3.
+
+Try `position fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1` and `go depth 3`
+from a fresh game. Both engines report `mate -1` in 23, 25, and 27
+cumulative nodes at depths one, two, and three. The first report gives
+Black’s forced move `h8h7`. The next two show the mating reply `g5g7` as well.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

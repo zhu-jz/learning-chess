@@ -79,6 +79,8 @@ enum ScoreBound { BOUND_NONE, BOUND_UPPER, BOUND_LOWER, BOUND_EXACT };
 struct QuiescenceEntry {
     struct Position position;
     int ply;
+    int depth;
+    int recapture_square;
     int score;
     enum ScoreBound bound;
     /* Earlier search positions still within reach of the repetition rule. */
@@ -1830,9 +1832,11 @@ static int quiescence_parent_count(const struct Position *position, int ply)
     return position->repetition_plies < ply - 1 ? position->repetition_plies : ply - 1;
 }
 
+enum { RECAPTURES_ONLY = -5 };
+
 static int quiescence_cutoff(const struct SearchTable *table, const struct Position *position,
-                             int ply, const struct PositionHistory *history, int alpha, int beta,
-                             int *score)
+                             int ply, int depth, int previous_to, const struct PositionHistory *history,
+                             int alpha, int beta, int *score)
 {
     int parents = quiescence_parent_count(position, ply);
     for (int i = 0; i < table->bound_count; i++) {
@@ -1842,7 +1846,9 @@ static int quiescence_cutoff(const struct SearchTable *table, const struct Posit
         if (entry->bound == BOUND_UPPER && entry->score > alpha)
             continue;
         /* Matching the ply preserves mate distance and the recursion limit. */
-        if (entry->ply != ply || entry->position.halfmove_clock != position->halfmove_clock
+        if (entry->ply != ply || entry->depth != depth
+            || (depth <= RECAPTURES_ONLY && entry->recapture_square != previous_to)
+            || entry->position.halfmove_clock != position->halfmove_clock
             || entry->position.repetition_plies != position->repetition_plies
             || !same_repetition_position(&entry->position, position))
             continue;
@@ -1859,12 +1865,14 @@ static int quiescence_cutoff(const struct SearchTable *table, const struct Posit
 }
 
 static void save_quiescence_bound(struct SearchTable *table, const struct Position *position,
-                                  int ply, const struct PositionHistory *history, int score,
-                                  enum ScoreBound bound)
+                                  int ply, int depth, int previous_to, const struct PositionHistory *history,
+                                  int score, enum ScoreBound bound)
 {
     struct QuiescenceEntry *entry = &table->bounds[table->next_bound];
     entry->position = *position;
     entry->ply = ply;
+    entry->depth = depth;
+    entry->recapture_square = previous_to;
     entry->score = score;
     entry->bound = bound;
     int parents = quiescence_parent_count(position, ply);
@@ -2207,10 +2215,64 @@ static int search_after_pass(const struct Position *position, int depth, int ply
     return success;
 }
 
+/* The reference's quiet-check stage includes direct and discovered checks.
+   A king uncovering a slider must also leave every queen line to the enemy king. */
+static int quiet_check(const struct Position *position, struct Move move, int enemy_king)
+{
+    if (move.rook_from >= 0)
+        return 0;
+    if (piece_type(position->board[move.from]) == WHITE_KING) {
+        int files = abs(move.to % 8 - enemy_king % 8);
+        int ranks = abs(move.to / 8 - enemy_king / 8);
+        if (files == 0 || ranks == 0 || files == ranks)
+            return 0;
+    }
+    struct Position child = *position;
+    move_pieces(&child, move);
+    return is_square_attacked(&child, enemy_king, position->side_to_move);
+}
+
+/* Keep the captures at the front and the quiet checks in generation order.
+   A legal table move can lead either stage, even at recapture-only depth. */
+static int select_quiescence_moves(const struct Position *position, struct Move moves[], int count,
+                                   int depth, int previous_to, const struct Move *preferred,
+                                   const struct MoveHints *hints)
+{
+    int enemy_king = find_king(position, 1 - position->side_to_move);
+    int kept = 0;
+    for (int i = 0; i < count; i++) {
+        struct Move move = moves[i];
+        if (preferred != NULL && same_move(move, *preferred)) {
+            moves[kept++] = move;
+        } else if (!is_quiet_move(position, move)) {
+            if (move.promotion != EMPTY && piece_type(move.promotion) != WHITE_QUEEN)
+                continue;
+            if (depth > RECAPTURES_ONLY || move.to == previous_to)
+                moves[kept++] = move;
+        } else if (depth == 0 && quiet_check(position, move, enemy_king)) {
+            moves[kept++] = move;
+        }
+    }
+    order_moves(position, moves, kept, hints);
+    int first_quiet = 0;
+    while (first_quiet < kept && !is_quiet_move(position, moves[first_quiet]))
+        first_quiet++;
+    for (int i = first_quiet + 1; i < kept; i++) {
+        struct Move move = moves[i];
+        int j = i;
+        while (j > first_quiet && earlier_generated_move(position, move, moves[j - 1])) {
+            moves[j] = moves[j - 1];
+            j--;
+        }
+        moves[j] = move;
+    }
+    return kept;
+}
+
 /* The common node entry has already checked for mate, draws and the ply limit.
    It owns the legal move list for this position until quiescence returns. */
 static int quiescence(const struct Position *position, struct Move moves[], int count,
-                      int ply, int alpha, int beta, int in_check, int uncorrected_eval,
+                      int depth, int ply, int alpha, int beta, int in_check, int uncorrected_eval,
                       int previous_to, const struct Move *preferred,
                       struct PositionHistory *history, struct MoveHints *hints,
                       struct SearchStats *stats, struct SearchResult *result)
@@ -2245,22 +2307,31 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
     if (in_check)
         order_evasions(position, moves, count, hints, replies);
     else
-        order_moves(position, moves, count, hints);
+        count = select_quiescence_moves(position, moves, count, depth, previous_to, preferred, hints);
     search_move_first(moves, count, preferred);
     int starting_alpha = alpha;
     for (int i = 0; i < count; i++) {
         struct Move move = moves[i];
-        if (!in_check && is_quiet_move(position, move))
-            continue;
+        /* A quiet candidate can still be skipped if both earlier reply
+           histories discourage it or the opponent can take too much material. */
+        if (!in_check && result->score > TABLEBASE_LOSS && is_quiet_move(position, move)) {
+            int piece = position->board[move.from];
+            int to = history_destination(move);
+            const struct ReplyHistory *older = NULL;
+            if (hints != NULL && ply >= 2)
+                older = hints->replies_at_ply[ply - 1];
+            if (reply_value(replies, piece, to) < 0 && reply_value(older, piece, to) < 0)
+                continue;
+            if (!exchange_reaches(position, move, -83))
+                continue;
+        }
         struct Position child = *position;
         if (!apply_move(&child, move)
             || !enter_search_child(position, move, &child, ply, history, hints, stats))
             return 0;
         struct SearchResult reply;
-        /* Depth stays zero. The child gets the same terminal checks and
-           then its own chance to stand pat, recapture, promote or evade. */
-        int success = negamax(&child, 0, ply + 1, SCOUT_NODE, -beta, -alpha,
-                              move.to, NULL, history, hints, stats, &reply);
+        int success = negamax(&child, depth - 1, ply + 1, SCOUT_NODE, -beta, -alpha,
+                              history_destination(move), NULL, history, hints, stats, &reply);
         if (history != NULL)
             history->count--;
         if (!success)
@@ -2287,9 +2358,9 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
            and an upper bound after exhausting its tactical moves. */
         enum ScoreBound bound = result->score >= beta ? BOUND_LOWER : BOUND_UPPER;
         if (history != NULL)
-            save_quiescence_bound(stats->table, position, ply, history, result->score, bound);
+            save_quiescence_bound(stats->table, position, ply, depth, previous_to, history, result->score, bound);
         save_search_result(stats->table, position, uncorrected_eval,
-                           result->score, 0, ply, bound, saved_pv, best_move);
+                           result->score, in_check || depth == 0 ? 0 : -1, ply, bound, saved_pv, best_move);
     }
     return 1;
 }
@@ -2380,7 +2451,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
 
     int in_check = is_in_check(position, position->side_to_move);
-    int narrow_horizon = depth == 0 && beta == alpha + 1;
+    int narrow_horizon = depth <= 0 && beta == alpha + 1;
     /* The root driver chooses its own first move. Below the root a
        matching table move can guide ordering at any saved depth. */
     struct Move preferred_from_table;
@@ -2405,7 +2476,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
     /* A reduced PV visit still builds its line, even in a narrow window. */
     if (narrow_horizon && history != NULL && stats->table != NULL
-        && quiescence_cutoff(stats->table, position, ply, history, alpha, beta, &result->score)) {
+        && quiescence_cutoff(stats->table, position, ply, depth, previous_to, history, alpha, beta, &result->score)) {
         free(moves);
         return 1;
     }
@@ -2483,8 +2554,8 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         }
     }
     stats->static_eval_at_ply[ply] = static_eval;
-    if (depth == 0) {
-        int success = quiescence(position, moves, count, ply, alpha, beta, in_check, uncorrected_eval,
+    if (depth <= 0) {
+        int success = quiescence(position, moves, count, depth, ply, alpha, beta, in_check, uncorrected_eval,
                                  previous_to, preferred, history, hints, stats, result);
         free(moves);
         return success;

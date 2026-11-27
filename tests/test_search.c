@@ -167,11 +167,11 @@ static void test_null_move(void)
        quiescence result must respect the different repetition history. */
     static struct SearchTable table;
     int score;
-    save_quiescence_bound(&table, &child, 1, &history, 20, BOUND_LOWER);
-    assert(quiescence_cutoff(&table, &child, 1, &history, 9, 10, &score) && score == 20);
+    save_quiescence_bound(&table, &child, 1, 0, -1, &history, 20, BOUND_LOWER);
+    assert(quiescence_cutoff(&table, &child, 1, 0, -1, &history, 9, 10, &score) && score == 20);
     struct Position ordinary = child;
     ordinary.repetition_plies = 1;
-    assert(!quiescence_cutoff(&table, &ordinary, 1, &history, 9, 10, &score));
+    assert(!quiescence_cutoff(&table, &ordinary, 1, 0, -1, &history, 9, 10, &score));
     history.count--;
     assert(parent.side_to_move == BLACK && parent.en_passant_square == 19);
     assert(parent.halfmove_clock == 0 && parent.fullmove_number == 42);
@@ -576,6 +576,87 @@ static void test_quiescence_bounds(void)
     expect_queen_check_nodes(&checked, 2, &history, &table, -901, -900, 1);
 }
 
+static void test_quiescence_move_selection(void)
+{
+    struct Move *moves = malloc(MAX_MOVES * sizeof(struct Move));
+    assert(moves != NULL);
+    /* Moving the knight uncovers the rook on h1. These checks are offered
+       in square order at depth zero. One ply later the list is empty. */
+    struct Position position = position_from_fen("7k/8/8/8/7N/8/8/K6R", "w", "-");
+    int count = generate_moves(&position, moves);
+    count = select_quiescence_moves(&position, moves, count, 0, -1, NULL, NULL);
+    const char *checks[] = { "h4g2", "h4f3", "h4f5", "h4g6" };
+    assert(count == 4);
+    for (int i = 0; i < count; i++)
+        expect_same_move(moves[i], legal_move_named(position, checks[i]));
+    count = generate_moves(&position, moves);
+    assert(select_quiescence_moves(&position, moves, count, -1, -1, NULL, NULL) == 0);
+
+    /* Two pawn captures at depth -4. At -5 only c3 is a recapture,
+       though a legal table move can precede it exactly once. */
+    position = position_from_fen("7k/8/8/8/8/2p1p3/3P4/K7", "w", "-");
+    struct Move left = legal_move_named(position, "d2c3");
+    struct Move right = legal_move_named(position, "d2e3");
+    count = generate_moves(&position, moves);
+    assert(select_quiescence_moves(&position, moves, count, -4, left.to, NULL, NULL) == 2);
+    count = generate_moves(&position, moves);
+    assert(select_quiescence_moves(&position, moves, count, -5, left.to, NULL, NULL) == 1);
+    expect_same_move(moves[0], left);
+    count = generate_moves(&position, moves);
+    count = select_quiescence_moves(&position, moves, count, -5, left.to, &right, NULL);
+    search_move_first(moves, count, &right);
+    assert(count == 2);
+    expect_same_move(moves[0], right);
+    expect_same_move(moves[1], left);
+
+    static struct SearchTable table;
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &position);
+    save_quiescence_bound(&table, &position, 1, -5, left.to, &history, 100, BOUND_LOWER);
+    int score;
+    assert(quiescence_cutoff(&table, &position, 1, -5, left.to, &history, 9, 10, &score));
+    assert(!quiescence_cutoff(&table, &position, 1, -5, right.to, &history, 9, 10, &score));
+    assert(!quiescence_cutoff(&table, &position, 1, -4, left.to, &history, 9, 10, &score));
+
+    /* O-O would give check, but the quiet-check stage only offers the
+       ordinary rook moves Rf1+ and Rh8+. */
+    position = position_from_fen("5k2/8/8/8/8/8/8/4K2R", "w", "-");
+    position.castling[WHITE_KINGSIDE] = 1;
+    struct Move castle = legal_move_named(position, "e1g1");
+    count = generate_moves(&position, moves);
+    count = select_quiescence_moves(&position, moves, count, 0, -1, NULL, NULL);
+    assert(count == 2 && move_index(moves, count, &castle) < 0);
+    expect_same_move(moves[0], legal_move_named(position, "h1f1"));
+    expect_same_move(moves[1], legal_move_named(position, "h1h8"));
+    free(moves);
+
+    /* After ...Kh7, Qg7 is a non-capturing mate. At depth -1 it takes
+       a table hint to offer that same move. */
+    position = position_from_fen("8/7k/5K2/6Q1/8/8/8/8", "w", "-");
+    struct Move mate = legal_move_named(position, "g5g7");
+    int h7 = 55;
+    clear_move_hints(&hints);
+    hints.replies_at_ply[1] = &hints.continuation[BLACK_KING][h7];
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    assert(negamax(&position, -1, 1, PV_NODE, 899, INFINITE_SCORE, h7, NULL,
+                   NULL, &hints, &stats, &result));
+    assert(result.score == 900 && stats.nodes == 0);
+    assert(negamax(&position, 0, 1, PV_NODE, 899, INFINITE_SCORE, h7, NULL,
+                   NULL, &hints, &stats, &result));
+    assert(result.score == MATE_SCORE - 2);
+    expect_move(result, "g5g7");
+    assert(negamax(&position, -5, 1, PV_NODE, 899, INFINITE_SCORE, h7, &mate,
+                   NULL, &hints, &stats, &result));
+    assert(result.score == MATE_SCORE - 2);
+    expect_move(result, "g5g7");
+
+    position = position_from_fen("7k/2p5/5K2/8/8/8/8/7R", "b", "-");
+    assert(negamax(&position, -5, 1, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE, -1, NULL,
+                   NULL, NULL, &stats, &result));
+    expect_move(result, "h8g8");
+}
+
 static void test_position_corrections(void)
 {
     struct Position position;
@@ -765,7 +846,7 @@ static void test_saved_static_eval(void)
     assert(capture != NULL);
     expect_same_move(*capture, legal_move_named(position, "b1g1"));
     int bound;
-    assert(quiescence_cutoff(&table, &position, 0, &history, 500, 501, &bound));
+    assert(quiescence_cutoff(&table, &position, 0, 0, -1, &history, 500, 501, &bound));
     assert(result.score == 500 && bound == 500);
     int count = table.position_count;
     assert(search_static_eval(&position, 0, &stats) == -400);
@@ -2246,7 +2327,7 @@ static void test_history_penalties(void)
     struct SearchResult result;
     int success = negamax(&position, 1, 0, PV_NODE, -INFINITE_SCORE, 200,
                           -1, &preferred, NULL, &hints, &stats, &result);
-    assert(success && result.score == 300 && stats.nodes == 10);
+    assert(success && result.score == 300 && stats.nodes == 12);
     expect_move(result, "d1b1");
     for (int color = 0; color < 2; color++) {
         for (int from = 0; from < 64; from++) {
@@ -2352,10 +2433,11 @@ int main(void)
     result = search_at_horizon(position, 0, -INFINITE_SCORE, INFINITE_SCORE, 900, &stats);
     expect_move(result, "e2e1q");
 
-    /* Queening stalemates; retaining all promotion choices finds a rook. */
+    /* The generated horizon promotion is a queen. Here it stalemates,
+       so standing pat keeps the pawn. Main search can still underpromote. */
     position = position_from_fen("8/k1P5/2K5/8/8/8/8/8", "w", "-");
-    result = search_at_horizon(position, 0, -INFINITE_SCORE, INFINITE_SCORE, 500, &stats);
-    expect_move(result, "c7c8r");
+    result = search_at_horizon(position, 0, -INFINITE_SCORE, INFINITE_SCORE, 100, &stats);
+    assert(result.pv_length == 0);
 
     /* Only Kg8 evades check. Even a favorable stand-pat cutoff is forbidden. */
     position = position_from_fen("7k/2p5/5K2/8/8/8/8/7R", "b", "-");
@@ -2507,6 +2589,7 @@ int main(void)
     test_aspiration_windows();
     test_promotion_averages();
     test_quiescence_bounds();
+    test_quiescence_move_selection();
     test_position_corrections();
     test_rook_correction();
     test_stand_pat_score();
