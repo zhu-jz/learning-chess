@@ -340,15 +340,15 @@ static void test_selective_depth(void)
 {
     struct SearchStats stats = { 0 };
     struct SearchResult result;
-    struct Position position = position_from_fen("7k/8/4p3/3r4/8/8/8/K2Q4", "w", "-");
+    struct Position position = position_from_fen("7k/8/4p3/3r4/8/8/8/K2R4", "w", "-");
 
-    /* Qxd5 exd5 adds two moves in quiescence. Neither raises the PV ply. */
+    /* Rxd5 exd5 trades rooks and adds two quiescence moves. Neither raises the PV ply. */
     int success = negamax(&position, 0, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                           -1, NULL, NULL, NULL, &stats, &result);
     assert(success && result.pv_length == 0 && stats.nodes == 2);
     assert(stats.deepest_pv_ply == 0);
 
-    success = negamax(&position, 0, 0, PV_NODE, 0, 200, -1, NULL, NULL, NULL, &stats, &result);
+    success = negamax(&position, 0, 0, PV_NODE, -201, -200, -1, NULL, NULL, NULL, &stats, &result);
     assert(success && stats.nodes == 2 && stats.deepest_pv_ply == 0);
 
     /* A quiescence evasion can reach the final array slot. */
@@ -405,11 +405,12 @@ static void test_principal_variation_search(void)
     struct SearchResult result;
 
     struct Move preferred = legal_move_named(position, "d1d5");
+    clear_move_hints(&hints);
     /* A root hint puts Qxd5 first despite its loss to exd5. Later, Qb1 beats that
        score. Its scout and full re-search share the already-played Qb1. */
     int success = negamax(&position, 1, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
-                          -1, &preferred, &history, NULL, &stats, &result);
-    assert(success && result.score == 300 && stats.nodes == 30);
+                          -1, &preferred, &history, &hints, &stats, &result);
+    assert(success && result.score == 300 && stats.nodes == 32);
     expect_move(result, "d1b1");
     check_pv(position, result, 0);
     assert(history.count == 1);
@@ -418,30 +419,32 @@ static void test_principal_variation_search(void)
 
     /* When the scout already reaches beta, its bound proves a cutoff.
        There is no need to search the remaining moves. */
+    clear_move_hints(&hints);
     stats.nodes = 0;
     stats.deepest_pv_ply = 0;
     success = negamax(&position, 1, 0, PV_NODE, -INFINITE_SCORE, 200,
-                      -1, &preferred, &history, NULL, &stats, &result);
-    assert(success && result.score >= 200 && stats.nodes == 3);
+                      -1, &preferred, &history, &hints, &stats, &result);
+    assert(success && result.score >= 200 && stats.nodes == 5);
     expect_move(result, "d1b1");
     assert(history.count == 1);
 
     /* An already narrow window needs no extra scout. A fail-low result
        is an upper bound; it need not give the exact score or best line. */
+    clear_move_hints(&hints);
     stats.nodes = 0;
     stats.deepest_pv_ply = 0;
     success = negamax(&position, 1, 0, SCOUT_NODE, 300, 301,
-                      -1, &preferred, &history, NULL, &stats, &result);
-    assert(success && result.score <= 300 && stats.nodes == 30);
+                      -1, &preferred, &history, &hints, &stats, &result);
+    assert(success && result.score <= 300 && stats.nodes == 28);
     assert(history.count == 1);
 
-    /* Run out of moves before Qb1 or just after searching it.
-       The root history must be restored in either case. */
+    /* Run out of nodes during the search. Restore the root history each time. */
     for (int allowed = 2; allowed <= 3; allowed++) {
+        clear_move_hints(&hints);
         stats.nodes = ULLONG_MAX - allowed;
         stats.deepest_pv_ply = 0;
         success = negamax(&position, 1, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
-                          -1, &preferred, &history, NULL, &stats, &result);
+                          -1, &preferred, &history, &hints, &stats, &result);
         assert(!success && stats.nodes == ULLONG_MAX && history.count == 1);
         assert(same_repetition_position(&position, &history.positions[0]));
     }
@@ -1788,27 +1791,81 @@ static void test_capture_history(void)
     expect_same_move(moves[1], ep);
 }
 
+static void test_quiescence_exchange_threshold(void)
+{
+    /* Black's e6 pawn can take back on d5. Trading a bishop for the
+       knight costs 44 internal units. Trading a queen for it costs 1757. */
+    struct Position position = position_from_fen("7k/8/4p3/3n4/2B5/8/8/K7", "w", "-");
+    struct Move capture = legal_move_named(position, "c4d5");
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    assert(exchange_reaches(&position, capture, -83));
+    assert(negamax(&position, -1, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   capture.to, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 2);
+    position = position_from_fen("7k/8/4p3/3n4/2Q5/8/8/K7", "w", "-");
+    assert(!exchange_reaches(&position, capture, -83));
+    stats.nodes = 0;
+    assert(negamax(&position, -1, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   capture.to, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 0 && result.score == 500 && result.pv_length == 0);
+
+    /* At the loss threshold, even a bad exchange might save the game.
+       A table bound one point higher enables the filter. */
+    static struct SearchTable table;
+    stats.table = &table;
+    for (int score = TABLEBASE_LOSS; score <= TABLEBASE_LOSS + 1; score++) {
+        save_search_result(&table, &position, 500, score, 0, 0, BOUND_UPPER, 0, NULL);
+        stats.nodes = 0;
+        assert(negamax(&position, -1, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                       capture.to, NULL, NULL, NULL, &stats, &result));
+        assert((stats.nodes > 0) == (score == TABLEBASE_LOSS));
+    }
+    stats.table = NULL;
+
+    /* The only evasion Qxd1 loses to ...Rxd1 mate. Search both real moves
+       so that the mate is reported at its actual distance. */
+    position = position_from_fen("3r3k/8/8/8/6Q1/8/PP6/K2r4", "w", "-");
+    struct Move block = legal_move_named(position, "g4d1");
+    assert(!exchange_reaches(&position, block, -83));
+    stats.nodes = 0;
+    assert(negamax(&position, -1, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == -MATE_SCORE + 2 && result.pv_length == 2 && stats.nodes == 2);
+    expect_move(result, "g4d1");
+
+    /* Free a2 and search Ka2 first. Once that evasion has a score,
+       the very same losing queen capture can be skipped. */
+    position = position_from_fen("3r3k/8/8/8/6Q1/8/1P6/K2r4", "w", "-");
+    struct Move escape = legal_move_named(position, "a1a2");
+    stats.nodes = 0;
+    assert(negamax(&position, -1, MAX_SEARCH_PLY - 1, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   -1, &escape, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 1);
+    expect_move(result, "a1a2");
+}
+
 static void test_quiescence_capture_history(void)
 {
-    /* Qxd2 loses the queen to exd2; Qxg4 wins the other rook. With both
-       rooks priced alike, generation order puts Qxd2 first. */
-    struct Position position = position_from_fen("7k/8/8/8/3Q2r1/4p3/3r4/K7", "w", "-");
+    /* Rxd2 exd2 trades rooks, while Rxg4 wins a rook. Both captures
+       pass the exchange test, so history can improve their order. */
+    struct Position position = position_from_fen("7k/8/8/8/3R2r1/4p3/3r4/K7", "w", "-");
     struct Move winning = legal_move_named(position, "d4g4");
     clear_move_hints(&hints);
     struct SearchStats stats = { 0 };
     struct SearchResult result;
-    int success = negamax(&position, 0, 0, PV_NODE, -INFINITE_SCORE, 100, -1, NULL, NULL,
+    int success = negamax(&position, 0, 0, PV_NODE, -INFINITE_SCORE, -200, -1, NULL, NULL,
                           &hints, &stats, &result);
-    assert(success && result.score == 300 && stats.nodes == 3);
+    assert(success && result.score == -100 && stats.nodes == 3);
     expect_same_move(result.pv[0], winning);
 
     update_capture_history(&hints, &position, winning, 290);
     int before[PIECE_COUNT][64][WHITE_KING + 1];
     memcpy(before, hints.capture_history, sizeof(before));
     stats.nodes = 0;
-    success = negamax(&position, 0, 0, PV_NODE, -INFINITE_SCORE, 100, -1, NULL, NULL,
+    success = negamax(&position, 0, 0, PV_NODE, -INFINITE_SCORE, -200, -1, NULL, NULL,
                       &hints, &stats, &result);
-    assert(success && result.score == 300 && stats.nodes == 1);
+    assert(success && result.score == -100 && stats.nodes == 1);
     expect_same_move(result.pv[0], winning);
     assert(memcmp(before, hints.capture_history, sizeof(hints.capture_history)) == 0);
 
@@ -2482,10 +2539,10 @@ int main(void)
     result = search_at_horizon(position, 0, -INFINITE_SCORE, INFINITE_SCORE, 0, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
 
-    /* Stand pat can reject a losing capture, and can also cut off directly. */
+    /* Qxd5 fails the exchange test. A lower beta also permits a stand-pat cutoff. */
     position = position_from_fen("7k/8/4p3/3r4/8/8/8/K2Q4", "w", "-");
     result = search_at_horizon(position, 0, -INFINITE_SCORE, INFINITE_SCORE, 300, &stats);
-    assert(stats.nodes == 2 && result.pv_length == 0);
+    assert(stats.nodes == 0 && result.pv_length == 0);
     result = search_at_horizon(position, 0, 0, 200, 300, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
 
@@ -2593,7 +2650,7 @@ int main(void)
     stats.deepest_pv_ply = 0;
     success = negamax(&position, 2, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                       -1, NULL, NULL, NULL, &stats, &result);
-    assert(success && result.score == 0 && stats.nodes == 45);
+    assert(success && result.score == 0 && stats.nodes == 41);
     expect_move(result, "a2a3");
 
     /* Below the root, 100 halfmoves is a draw even when material is unequal.
@@ -2666,6 +2723,7 @@ int main(void)
     test_quiescence_bounds();
     test_quiescence_move_selection();
     test_quiescence_futility();
+    test_quiescence_exchange_threshold();
     test_position_corrections();
     test_rook_correction();
     test_stand_pat_score();

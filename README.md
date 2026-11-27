@@ -4099,6 +4099,37 @@ the previous destination are exempt, even as the third candidate. Positions
 in check also bypass this rule. The focused test uses the same board twice
 to show why the horizon cache must remember the previous destination.
 
+## Lesson 88 — How much can a horizon capture lose?
+
+Put a white bishop on c4, a black knight on d5, and a black pawn on e6.
+After Bxd5, Black can reply exd5. The knight is worth 781 and the bishop
+825, so White gives up 44 internal units. Replace the bishop with a queen
+worth 2538 and the same sequence costs White 1757.
+
+Quiescence uses static exchange evaluation (SEE) just before searching
+a move. It accepts an estimated exchange of −83 or better. The bishop
+therefore gets a search, while the queen stays on c4. Lesson 87 also used
+SEE, with a threshold of +1, to decide whether a capture could raise alpha.
+A recapture is exempt from that earlier test and still faces this final one.
+
+In check, the side to move must play. Its best score starts at negative
+infinity, and the final exchange test applies only once the best score is
+strictly above `TABLEBASE_LOSS`. To see why, put White’s king on a1, pawns
+on a2 and b2, and queen on g4. With black rooks on d1 and d8, the only
+reply to the rook check is Qxd1. Searching it reveals ...Rxd1 mate two
+plies from the starting position. Skipping Qxd1 would get the distance wrong.
+
+These are direct quiescence searches at depth −1 with a full window and
+the NNUE evaluator. The C engine and the reference agree on all three.
+Scores are from White’s perspective in internal units. The node count is
+the number of moves actually searched.
+
+| Position (White to move) | Score | Nodes |
+| --- | ---: | ---: |
+| `7k/8/4p3/3n4/2B5/8/8/K7` | −158 | 2 |
+| `7k/8/4p3/3n4/2Q5/8/8/K7` | +1001 | 0 |
+| `3r3k/8/8/8/6Q1/8/PP6/K2r4` | −31998 | 2 |
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

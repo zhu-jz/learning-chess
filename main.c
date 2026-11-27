@@ -2340,15 +2340,17 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
                 continue;
             }
         }
-        /* A quiet candidate can still be skipped if both earlier reply
-           histories discourage it or the opponent can take too much material. */
-        if (!in_check && result->score > TABLEBASE_LOSS && is_quiet_move(position, move)) {
-            int piece = position->board[move.from];
-            const struct ReplyHistory *older = NULL;
-            if (hints != NULL && ply >= 2)
-                older = hints->replies_at_ply[ply - 1];
-            if (reply_value(replies, piece, to) < 0 && reply_value(older, piece, to) < 0)
-                continue;
+        /* In check there is no stand-pat score. Search the first evasion
+           before asking whether later alternatives lose too much material. */
+        if (result->score > TABLEBASE_LOSS) {
+            if (is_quiet_move(position, move)) {
+                int piece = position->board[move.from];
+                const struct ReplyHistory *older = NULL;
+                if (hints != NULL && ply >= 2)
+                    older = hints->replies_at_ply[ply - 1];
+                if (reply_value(replies, piece, to) < 0 && reply_value(older, piece, to) < 0)
+                    continue;
+            }
             if (!exchange_reaches(position, move, -83))
                 continue;
         }
