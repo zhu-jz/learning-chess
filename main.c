@@ -2670,15 +2670,11 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         defer_losing_captures(position, moves, count, hints);
     }
     search_move_first(moves, count, preferred);
-    int move_limit = 0;
     int ordinary_start = count;
     int can_prune = ply > 0 && has_non_pawn_material(position);
-    if (can_prune && !in_check) {
-        move_limit = 3 + depth * depth;
-        if (static_eval <= earlier_eval)
-            move_limit /= 2;
+    int limit_quiets = can_prune && !in_check;
+    if (limit_quiets)
         ordinary_start = first_ordinary_quiet(position, moves, count, preferred, hints, ply, countermove);
-    }
     int starting_alpha = alpha;
     /* Like the reference, learn from alternatives among the first 32 moves
        tried. An improving move is never added to the list of failures. */
@@ -2686,14 +2682,18 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     int failed_count = 0;
     int searched_count = 0;
     for (int i = 0; i < count; i++) {
-        if (move_limit && i + 1 >= move_limit && result->score > TABLEBASE_LOSS) {
+        /* An earlier move may have changed the depth for this sibling. */
+        int move_limit = 3 + depth * depth;
+        if (static_eval <= earlier_eval)
+            move_limit /= 2;
+        if (limit_quiets && i + 1 >= move_limit && result->score > TABLEBASE_LOSS) {
             int keep = skip_later_quiets(position, moves, count, i, ordinary_start);
 #ifdef TRACE_SEARCH_MOVES
             fprintf(stderr, "quiet-limit ply %d depth %d candidate %d skipped %d nodes %llu\n",
                     ply, depth, i + 1, count - keep, stats->nodes);
 #endif
             count = keep;
-            move_limit = 0;
+            limit_quiets = 0;
         }
         struct Position child = *position;
         struct SearchResult reply;
@@ -2775,9 +2775,13 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             result->score = score;
             copy_move_line(result, moves[i], &reply);
         }
-        if (score > alpha)
+        if (score > alpha) {
+            /* An improvement inside the window can shorten the search of
+               the remaining moves. The completed child keeps its score. */
+            if (score < beta && depth > 1 && beta < 12535 && score > -12535)
+                depth--;
             alpha = score;
-        else if (hints != NULL && i < 32)
+        } else if (hints != NULL && i < 32)
             failed_moves[failed_count++] = moves[i];
         /* The caller already has an alternative at least this good.
            Keep the score we found, but skip the remaining moves. */

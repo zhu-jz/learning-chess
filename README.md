@@ -4230,6 +4230,38 @@ search at the root, including when the score equals beta. Below the root,
 a later move at a PV node gets that second search only for a score
 strictly between alpha and beta. A scout node needs only its bound.
 
+## Lesson 92 — How deep should the next move be searched?
+
+Return to the Ruy Lopez after `1.e4 e5 2.Nf3 Nc6 3.Bb5 a6`. Depth one
+ended at node 47. White begins depth two with a window of +153 to +193
+in internal units. Watch the depth passed to Black for two successive moves.
+
+| Root move | Node | Depth passed to Black | What happens |
+| --- | ---: | ---: | --- |
+| Bxc6 | 48 | 1 | The search returns +191 for White, raising alpha from +153. |
+| Bf1 | 52 | 0 | Black starts in quiescence. White's scout returns −148. |
+
+The first score falls strictly inside the window. White keeps the score
+and line for Bxc6, then reduces its local depth from two to one. The child
+of the next move gets `depth - 1`, which is now zero. Both engines finish
+the requested depth-two iteration at **+91 cp and 82 nodes**, with the line
+Bxc6 dxc6 Nxe5.
+
+The C code changes `depth` inside the move loop in `negamax`. The move
+must beat alpha and stay below beta. At least two plies must remain, beta
+must be below +12535, and the score must be above −12535. These limits
+use internal units. Equality at either limit preserves the depth. A second
+improvement can shorten the search again until the local depth reaches one.
+
+Later moves use that depth for their replies and for the limit on quiet
+moves. When this visit finishes, its history updates and transposition
+table entry use the final local depth. The caller still has its own depth.
+
+One position shows why this rule alone cannot reproduce every search.
+With White Ke6 and Qb4 against Black Kh8, the preceding lesson found
+Kf7 and mate in two at depth four. This version chooses Qb8 (+1058 cp,
+346 nodes). The reference still finds Kf7 (mate in two, 270 nodes).
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

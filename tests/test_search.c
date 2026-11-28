@@ -1459,6 +1459,53 @@ static void test_table_move_ordering(void)
     assert(stats.nodes == 0 && result.pv_length == 0 && result.score == 0);
 }
 
+static void test_depth_after_alpha_improves(void)
+{
+    /* Ka2 is the only legal move. Give its child a known static evaluation
+       so we can put the returned score exactly on either side of each limit. */
+    struct Position position = position_from_fen("8/7p/8/8/8/8/2k5/K7", "w", "-");
+    struct Position child = position;
+    assert(play_uci_move(&child, "a1a2"));
+    static struct SearchTable table;
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    struct SearchResult result;
+    struct {
+        int depth, alpha, score, beta, saved_depth;
+    } cases[] = {
+        { 2,     -1,      0,     1, 1 },
+        { 2,      0,      0,     1, 2 },  /* Ties alpha. */
+        { 2,     -1,      0,     0, 2 },  /* Reaches beta. */
+        { 1,     -1,      0,     1, 1 },  /* Already at the floor. */
+        { 2,     -1,      0, 12534, 1 },
+        { 2,     -1,      0, 12535, 2 },
+        { 2, -12536, -12535,     0, 2 },
+        { 2, -12535, -12534,     0, 1 }
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        table.position_count = table.next_position = 0;
+        entry_for_position(&table, &child)->static_eval = -cases[i].score;
+        stats.nodes = 0;
+        assert(negamax(&position, cases[i].depth, 0, PV_NODE, cases[i].alpha, cases[i].beta,
+                       -1, NULL, NULL, NULL, &stats, &result));
+        assert(result.score == cases[i].score && stats.nodes == 1);
+        assert(find_table_entry(&table, &position)->depth == cases[i].saved_depth);
+    }
+
+    /* At depth three Qxd5 loses to ...exd5 but still raises alpha from
+       -1000. Qb1 improves again. The two reductions leave depth one. */
+    position = position_from_fen("7k/8/4p3/3r4/8/8/8/K2Q4", "w", "-");
+    struct Move first = legal_move_named(position, "d1d5");
+    table.position_count = table.next_position = 0;
+    stats.nodes = 0;
+    clear_move_hints(&hints);
+    assert(negamax(&position, 3, 0, PV_NODE, -1000, 1000,
+                   -1, &first, NULL, &hints, &stats, &result));
+    assert(result.score == 300 && stats.nodes == 35);
+    expect_move(result, "d1b1");
+    assert(find_table_entry(&table, &position)->depth == 1);
+}
+
 static void test_pv_depth_reduction(void)
 {
     /* This quiet position has no quiescence moves. A depth-one PV visit
@@ -2578,13 +2625,14 @@ static void test_history_penalties(void)
     assert(success && result.score == 300);
     expect_empty_quiet_history(&hints);
 
-    /* At depth two, the same root alternatives lose four points each.
+    /* Start alpha just below beta so the earlier moves cannot raise it
+       and shorten the search. At depth two the alternatives lose four points each.
        Black may learn its own replies, but cannot change White's entries. */
     clear_move_hints(&hints);
     stats.nodes = 0;
     remember_killer(&hints, 0, ka2);
     remember_killer(&hints, 0, kb1);
-    success = negamax(&position, 2, 0, PV_NODE, -INFINITE_SCORE, 200,
+    success = negamax(&position, 2, 0, PV_NODE, 199, 200,
                       -1, &preferred, NULL, &hints, &stats, &result);
     assert(success && result.score == 300);
     expect_move(result, "d1b1");
@@ -2835,6 +2883,7 @@ int main(void)
     test_table_mate_distance();
     test_table_move_ordering();
     test_pv_depth_reduction();
+    test_depth_after_alpha_improves();
     test_mate_distance_pruning();
     test_capture_ordering();
     test_deferred_captures();
