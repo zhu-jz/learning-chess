@@ -2233,45 +2233,91 @@ static int quiet_check(const struct Position *position, struct Move move, int en
     return is_square_attacked(&child, enemy_king, position->side_to_move);
 }
 
-/* Keep the captures at the front and the quiet checks in generation order.
-   A legal table move can lead either stage, even at recapture-only depth. */
-static int select_quiescence_moves(const struct Position *position, struct Move moves[], int count,
-                                   int depth, int previous_to, const struct Move *preferred,
-                                   const struct MoveHints *hints)
+static void swap_moves(struct Move moves[], int a, int b)
 {
-    int enemy_king = find_king(position, 1 - position->side_to_move);
-    int kept = 0;
-    for (int i = 0; i < count; i++) {
-        struct Move move = moves[i];
-        if (preferred != NULL && same_move(move, *preferred)) {
-            moves[kept++] = move;
-        } else if (!is_quiet_move(position, move)) {
-            if (move.promotion != EMPTY && piece_type(move.promotion) != WHITE_QUEEN)
-                continue;
-            if (depth > RECAPTURES_ONLY || move.to == previous_to)
-                moves[kept++] = move;
-        } else if (depth == 0 && quiet_check(position, move, enemy_king)) {
-            moves[kept++] = move;
-        }
-    }
-    order_moves(position, moves, kept, hints);
-    int first_quiet = 0;
-    while (first_quiet < kept && !is_quiet_move(position, moves[first_quiet]))
-        first_quiet++;
-    for (int i = first_quiet + 1; i < kept; i++) {
+    struct Move saved = moves[a];
+    moves[a] = moves[b];
+    moves[b] = saved;
+}
+
+static void order_by_generation(const struct Position *position, struct Move moves[], int count)
+{
+    for (int i = 1; i < count; i++) {
         struct Move move = moves[i];
         int j = i;
-        while (j > first_quiet && earlier_generated_move(position, move, moves[j - 1])) {
+        while (j > 0 && earlier_generated_move(position, move, moves[j - 1])) {
             moves[j] = moves[j - 1];
             j--;
         }
         moves[j] = move;
     }
+}
+
+/* Take the first maximum. The move it displaces goes to its old slot and
+   can therefore end up behind another capture with the same score. */
+static void pick_best_capture(const struct Position *position, struct Move moves[], int first,
+                              int count, const struct MoveHints *hints)
+{
+    int best = first;
+    int best_score = capture_score(position, moves[first], hints);
+    for (int i = first + 1; i < count; i++) {
+        int score = capture_score(position, moves[i], hints);
+        if (score > best_score) {
+            best = i;
+            best_score = score;
+        }
+    }
+    swap_moves(moves, first, best);
+}
+
+/* The reference scores all captures before it checks pins or the recapture
+   square. Even a move that will be skipped can displace another in a swap. */
+static int generate_quiescence_moves(const struct Position *position, struct Move moves[],
+                                     int depth, int previous_to, const struct Move *preferred,
+                                     const struct MoveHints *hints)
+{
+    int count = collect_moves(position, moves, 0);
+    int captures = 0;
+    for (int i = 0; i < count; i++) {
+        struct Move move = moves[i];
+        if (is_quiet_move(position, move))
+            continue;
+        if (move.promotion != EMPTY && piece_type(move.promotion) != WHITE_QUEEN)
+            continue;
+        swap_moves(moves, captures, i);
+        captures++;
+    }
+    order_by_generation(position, moves, captures);
+
+    int kept = 0;
+    for (int i = 0; i < captures; i++) {
+        pick_best_capture(position, moves, i, captures, hints);
+        struct Move move = moves[i];
+        if (depth <= RECAPTURES_ONLY && move.to != previous_to
+            && (preferred == NULL || !same_move(move, *preferred)))
+            continue;
+        if (move_keeps_king_safe(position, move))
+            moves[kept++] = move;
+    }
+
+    int first_quiet = kept;
+    int enemy_king = find_king(position, 1 - position->side_to_move);
+    for (int i = captures; i < count; i++) {
+        struct Move move = moves[i];
+        if (preferred == NULL || !same_move(move, *preferred)) {
+            if (depth != 0 || !is_quiet_move(position, move) || !quiet_check(position, move, enemy_king))
+                continue;
+        }
+        if (move_keeps_king_safe(position, move))
+            moves[kept++] = move;
+    }
+    order_by_generation(position, moves + first_quiet, kept - first_quiet);
+    search_move_first(moves, kept, preferred);
     return kept;
 }
 
 /* The common node entry has already checked for mate, draws and the ply limit.
-   It owns the legal move list for this position until quiescence returns. */
+   Use its legal list for evasions or reuse the buffer to order captures before testing pins. */
 static int quiescence(const struct Position *position, struct Move moves[], int count,
                       int depth, int ply, int alpha, int beta, int in_check, int uncorrected_eval,
                       int previous_to, const struct Move *preferred,
@@ -2305,11 +2351,12 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
             hints->replies_at_ply[ply] = NULL;
         replies = hints->replies_at_ply[ply];
     }
-    if (in_check)
+    if (in_check) {
         order_evasions(position, moves, count, hints, replies);
-    else
-        count = select_quiescence_moves(position, moves, count, depth, previous_to, preferred, hints);
-    search_move_first(moves, count, preferred);
+        search_move_first(moves, count, preferred);
+    } else {
+        count = generate_quiescence_moves(position, moves, depth, previous_to, preferred, hints);
+    }
     int starting_alpha = alpha;
     /* Stand pat can use a table bound. The capture margin always starts
        from the corrected static evaluation of this board. */

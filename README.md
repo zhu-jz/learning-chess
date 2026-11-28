@@ -4130,6 +4130,40 @@ the number of moves actually searched.
 | `7k/8/4p3/3n4/2Q5/8/8/K7` | +1001 | 0 |
 | `3r3k/8/8/8/6Q1/8/PP6/K2r4` | −31998 | 2 |
 
+## Lesson 89 — Which tied capture comes second?
+
+A white rook on d4 can take black pawns on d2 and b4, or a black queen on
+g4. With empty capture history, the queen capture has the highest ordering
+score. Which pawn capture will the search try next?
+
+| Step | First | Second | Third |
+| --- | --- | --- | --- |
+| Generate the rook's captures in destination-square order | Rxd2 | Rxb4 | Rxg4 |
+| Swap the queen capture into the first slot | Rxg4 | Rxb4 | Rxd2 |
+
+The two pawns have equal value. The reference takes the first maximum
+among the remaining moves, so Rxb4 is next. Rxd2 moved to the end in the
+first swap. That matters because Lesson 87 can skip the third capture.
+Capture history can change the ordering score. SEE from Lesson 88 gets
+its say later, when search decides whether to play the chosen move.
+
+In C, `generate_quiescence_moves` first puts the captures in the reference's
+generation order. `pick_best_capture` uses a loop and a swap to choose the
+next one. A pinned piece can still influence the order. Its capture takes
+part in the swaps, then the king-safety test removes it before search counts
+a node.
+
+The recapture-only stage shows the same effect. Start from
+`7k/8/8/4p3/7N/3P1P2/6q1/K7 b - - 0 1` and play ...e4. White generates
+dxe4, fxe4, and Nxg2. Taking the queen on g2 scores highest, so Nxg2 swaps
+with dxe4. At quiescence depth −5 only moves back to e4 qualify. White
+therefore tries fxe4 first.
+
+With NNUE, an empty table, and a full window, both engines choose fxe4,
+return −942 internal units, and search two nodes. Set beta to −1452 with
+the same starting alpha of −32001, and fxe4 answers the question in one
+node. The second pawn capture never needs to be played.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

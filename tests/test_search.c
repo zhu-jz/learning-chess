@@ -586,28 +586,22 @@ static void test_quiescence_move_selection(void)
     /* Moving the knight uncovers the rook on h1. These checks are offered
        in square order at depth zero. One ply later the list is empty. */
     struct Position position = position_from_fen("7k/8/8/8/7N/8/8/K6R", "w", "-");
-    int count = generate_moves(&position, moves);
-    count = select_quiescence_moves(&position, moves, count, 0, -1, NULL, NULL);
+    int count = generate_quiescence_moves(&position, moves, 0, -1, NULL, NULL);
     const char *checks[] = { "h4g2", "h4f3", "h4f5", "h4g6" };
     assert(count == 4);
     for (int i = 0; i < count; i++)
         expect_same_move(moves[i], legal_move_named(position, checks[i]));
-    count = generate_moves(&position, moves);
-    assert(select_quiescence_moves(&position, moves, count, -1, -1, NULL, NULL) == 0);
+    assert(generate_quiescence_moves(&position, moves, -1, -1, NULL, NULL) == 0);
 
     /* Two pawn captures at depth -4. At -5 only c3 is a recapture,
        though a legal table move can precede it exactly once. */
     position = position_from_fen("7k/8/8/8/8/2p1p3/3P4/K7", "w", "-");
     struct Move left = legal_move_named(position, "d2c3");
     struct Move right = legal_move_named(position, "d2e3");
-    count = generate_moves(&position, moves);
-    assert(select_quiescence_moves(&position, moves, count, -4, left.to, NULL, NULL) == 2);
-    count = generate_moves(&position, moves);
-    assert(select_quiescence_moves(&position, moves, count, -5, left.to, NULL, NULL) == 1);
+    assert(generate_quiescence_moves(&position, moves, -4, left.to, NULL, NULL) == 2);
+    assert(generate_quiescence_moves(&position, moves, -5, left.to, NULL, NULL) == 1);
     expect_same_move(moves[0], left);
-    count = generate_moves(&position, moves);
-    count = select_quiescence_moves(&position, moves, count, -5, left.to, &right, NULL);
-    search_move_first(moves, count, &right);
+    count = generate_quiescence_moves(&position, moves, -5, left.to, &right, NULL);
     assert(count == 2);
     expect_same_move(moves[0], right);
     expect_same_move(moves[1], left);
@@ -626,8 +620,7 @@ static void test_quiescence_move_selection(void)
     position = position_from_fen("5k2/8/8/8/8/8/8/4K2R", "w", "-");
     position.castling[WHITE_KINGSIDE] = 1;
     struct Move castle = legal_move_named(position, "e1g1");
-    count = generate_moves(&position, moves);
-    count = select_quiescence_moves(&position, moves, count, 0, -1, NULL, NULL);
+    count = generate_quiescence_moves(&position, moves, 0, -1, NULL, NULL);
     assert(count == 2 && move_index(moves, count, &castle) < 0);
     expect_same_move(moves[0], legal_move_named(position, "h1f1"));
     expect_same_move(moves[1], legal_move_named(position, "h1h8"));
@@ -658,6 +651,49 @@ static void test_quiescence_move_selection(void)
     assert(negamax(&position, -5, 1, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE, -1, NULL,
                    NULL, NULL, &stats, &result));
     expect_move(result, "h8g8");
+}
+
+static void test_quiescence_capture_order(void)
+{
+    struct Move *moves = malloc(MAX_MOVES * sizeof(struct Move));
+    assert(moves != NULL);
+
+    /* The rook sees d2, b4, then g4. Swapping the queen capture on g4
+       with d2 leaves b4 first among the two pawn captures. */
+    struct Position position = position_from_fen("7k/8/8/8/1p1R2q1/8/3p4/K7", "w", "-");
+    int count = generate_quiescence_moves(&position, moves, -1, -1, NULL, NULL);
+    assert(count == 3);
+    expect_same_move(moves[0], legal_move_named(position, "d4g4"));
+    expect_same_move(moves[1], legal_move_named(position, "d4b4"));
+    expect_same_move(moves[2], legal_move_named(position, "d4d2"));
+
+    /* The e8 rook pins the e3 knight. Its capture of the g4 queen still
+       displaces b2xc3, then disappears when we check king safety. */
+    position = position_from_fen("4r2k/8/8/8/6q1/2p1N1p1/1P5P/4K3", "w", "-");
+    count = generate_quiescence_moves(&position, moves, -1, -1, NULL, NULL);
+    assert(count == 2);
+    expect_same_move(moves[0], legal_move_named(position, "h2g3"));
+    expect_same_move(moves[1], legal_move_named(position, "b2c3"));
+
+    /* At the ply limit each child gets its material score immediately.
+       Winning the first pawn is enough to reach beta in one node. */
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    int beta = search_leaf_score(&position, 0) + 1;
+    assert(negamax(&position, -1, MAX_SEARCH_PLY - 1, PV_NODE, beta - 1, beta,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 1 && result.score >= beta);
+    expect_move(result, "h2g3");
+
+    /* At recapture-only depth the winning knight capture on g2 drops out.
+       Its swap still decides which pawn gets the first try on e4. */
+    position = position_from_fen("7k/8/8/8/4p2N/3P1P2/6q1/K7", "w", "-");
+    struct Move left_pawn = legal_move_named(position, "d3e4");
+    count = generate_quiescence_moves(&position, moves, -5, left_pawn.to, NULL, NULL);
+    assert(count == 2);
+    expect_same_move(moves[0], legal_move_named(position, "f3e4"));
+    expect_same_move(moves[1], left_pawn);
+    free(moves);
 }
 
 static void test_quiescence_futility(void)
@@ -1350,7 +1386,7 @@ static void test_table_move_ordering(void)
     expect_same_move(result.pv[0], push);
     assert(negamax(&position, 0, 1, SCOUT_NODE, -1, 0,
                    -1, NULL, NULL, NULL, &stats, &result));
-    expect_same_move(result.pv[0], left);
+    expect_same_move(result.pv[0], right);
 
     /* A stale hint cannot keep a depth-one PV visit out of quiescence. */
     set_start_position(&position);
@@ -2722,6 +2758,7 @@ int main(void)
     test_promotion_averages();
     test_quiescence_bounds();
     test_quiescence_move_selection();
+    test_quiescence_capture_order();
     test_quiescence_futility();
     test_quiescence_exchange_threshold();
     test_position_corrections();
