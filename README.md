@@ -4200,6 +4200,36 @@ In C, `quiescence` passes the node type to each child. A scout child gets
 the one-point window `[-beta, 1 - beta]`. The move used as a table hint
 is kept separately from the line copied into the PV.
 
+## Lesson 91 — Why search the root move again after it reaches beta?
+
+Play `1.e4 e5 2.Nf3 Nc6 3.Bb5 a6` and ask for depth one. The first
+search window is −19 to +19 in internal units. White tries a3 at node 1.
+It scores −110, leaving alpha at −19. At node 2 White plays Bxc6 and
+asks a narrower question with a scout. Can Bxc6 beat −19?
+
+| Search of the position after Bxc6 | Window from White's side | New nodes (move played) | Score for White |
+| --- | --- | --- | ---: |
+| Scout | −19 to −18 | 3 (d7c6), 4 (f3e5), 5 (b7c6) | +54 |
+| Principal variation search | −19 to +19 | 6 (d7c6), 7 (b7c6) | +54 |
+
+The two pawn recaptures are alternatives for Black. The scout already
+clears beta, but White may need to report Bxc6 as its new best root move.
+The reference searches
+Black's position again with the root's current window so it can collect
+the continuation. The bishop stays on c6 for both calls. Only moves
+played below it add nodes during the second call.
+
+Both calls return a lower bound of +54. Only now does the root finish
+this attempt and widen its window. The C engine and the reference finish
+depth one with the same **+91 cp, 47 nodes, and Bxc6 dxc6**. Their traces
+agree through node 44. At node 45 C tries Nxe5 and the reference tries Bxa6.
+
+In `negamax`, the first PV move uses the current window directly. Later
+moves start with a scout. An improvement strictly above alpha gets a PV
+search at the root, including when the score equals beta. Below the root,
+a later move at a PV node gets that second search only for a score
+strictly between alpha and beta. A scout node needs only its bound.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

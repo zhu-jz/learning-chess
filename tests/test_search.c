@@ -417,19 +417,18 @@ static void test_principal_variation_search(void)
     assert(same_repetition_position(&position, &history.positions[0]));
     assert(history.can_repeat[0] == 0);
 
-    /* When the scout already reaches beta, its bound proves a cutoff.
-       There is no need to search the remaining moves. */
+    /* Qb1 scores above beta. The root searches the child again as a PV
+       before it cuts off. The root move itself is counted only once. */
     clear_move_hints(&hints);
     stats.nodes = 0;
     stats.deepest_pv_ply = 0;
     success = negamax(&position, 1, 0, PV_NODE, -INFINITE_SCORE, 200,
                       -1, &preferred, &history, &hints, &stats, &result);
-    assert(success && result.score >= 200 && stats.nodes == 5);
+    assert(success && result.score == 300 && stats.nodes == 7);
     expect_move(result, "d1b1");
     assert(history.count == 1);
 
-    /* An already narrow window needs no extra scout. A fail-low result
-       is an upper bound; it need not give the exact score or best line. */
+    /* A scout caller only needs a bound. Here it fails low at 300. */
     clear_move_hints(&hints);
     stats.nodes = 0;
     stats.deepest_pv_ply = 0;
@@ -447,6 +446,24 @@ static void test_principal_variation_search(void)
                           -1, &preferred, &history, &hints, &stats, &result);
         assert(!success && stats.nodes == ULLONG_MAX && history.count == 1);
         assert(same_repetition_position(&position, &history.positions[0]));
+    }
+}
+
+static void test_root_scout_at_beta(void)
+{
+    /* Try Ka2 first. Bxd5 exd5 then leaves White one pawn behind,
+       exactly at beta. Both searches play Ka2, Bxd5, and ...exd5.
+       Only the root plays ...exd5 again in a PV search. */
+    struct Position position = position_from_fen("7k/8/4p3/3r4/2B5/8/8/K7", "w", "-");
+    struct Move first = legal_move_named(position, "a1a2");
+    for (int ply = 0; ply <= 1; ply++) {
+        struct SearchStats stats = { 0 };
+        struct SearchResult result;
+        clear_move_hints(&hints);
+        assert(negamax(&position, 1, ply, PV_NODE, -101, -100,
+                       -1, &first, NULL, &hints, &stats, &result));
+        assert(result.score == -100 && stats.nodes == (ply == 0 ? 4u : 3u));
+        expect_move(result, "c4d5");
     }
 }
 
@@ -2538,7 +2555,7 @@ static void test_history_penalties(void)
     struct SearchResult result;
     int success = negamax(&position, 1, 0, PV_NODE, -INFINITE_SCORE, 200,
                           -1, &preferred, NULL, &hints, &stats, &result);
-    assert(success && result.score == 300 && stats.nodes == 12);
+    assert(success && result.score == 300 && stats.nodes == 14);
     expect_move(result, "d1b1");
     for (int color = 0; color < 2; color++) {
         for (int from = 0; from < 64; from++) {
@@ -2795,6 +2812,7 @@ int main(void)
     test_repetition_after_null_move();
     test_selective_depth();
     test_principal_variation_search();
+    test_root_scout_at_beta();
     test_first_root_cutoff();
     test_root_generation_order();
     test_aspiration_windows();

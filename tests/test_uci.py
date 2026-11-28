@@ -1277,9 +1277,9 @@ class UciTests(unittest.TestCase):
 
     def test_iterative_deepening_uses_the_deepest_result(self):
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\ngo depth 3\n")
-        self.expect("info depth 1 seldepth 1 score cp 210 nodes 53 pv d1f1", timeout=60)
-        self.expect("info depth 2 seldepth 2 score cp 210 nodes 81 pv d1f1", timeout=60)
-        self.expect("info depth 3 seldepth 2 score cp 253 nodes 127 pv d1e1", timeout=60)
+        self.expect("info depth 1 seldepth 1 score cp 210 nodes 57 pv d1f1", timeout=60)
+        self.expect("info depth 2 seldepth 2 score cp 210 nodes 85 pv d1f1", timeout=60)
+        self.expect("info depth 3 seldepth 2 score cp 253 nodes 131 pv d1e1", timeout=60)
         self.expect("bestmove d1e1")
         self.send("position fen 7k/5K2/8/3Q4/8/8/8/8 b - - 0 1\ngo depth 3\n")
         self.expect("info depth 1 seldepth 1 score mate -1 nodes 12 pv h8h7", timeout=60)
@@ -1320,7 +1320,7 @@ class UciTests(unittest.TestCase):
         # Two plies reach a draw at clock 98. The depth-one retry reuses
         # the draw score found during the depth-two attempt.
         self.send("position fen 7k/8/8/8/8/8/8/K2Q4 b - - 98 1\n")
-        self.expect_search(2, "cp", 0, "h8g7", nodes=32)
+        self.expect_search(2, "cp", 0, "h8g7", nodes=36)
         # A fail-high shortens the depth-three retry to depth two.
         self.send("ucinewgame\nposition fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1\n")
         self.expect_search(3, "cp", 529, "c7c8r", nodes=35)
@@ -1330,9 +1330,9 @@ class UciTests(unittest.TestCase):
     def test_root_preference_resets_with_each_go(self):
         # A depth-three search finds Kd6. A new depth one starts from Qd4.
         self.send("position fen 7k/8/4K3/8/6Q1/8/8/8 w - - 0 1\n")
-        self.expect_search(3, "cp", 1249, "e6d6", nodes=282)
-        self.expect_search(1, "cp", 1064, "g4d4", nodes=57)
-        self.expect_search(3, "cp", 1261, "e6d6", nodes=260)
+        self.expect_search(3, "cp", 1249, "e6d6", nodes=287)
+        self.expect_search(1, "cp", 1064, "g4d4", nodes=61)
+        self.expect_search(3, "cp", 1246, "e6d5", nodes=273)
         self.expect_state({"e6": "K", "g4": "Q", "h8": "k"})
         self.send("quit\n")
         self.expect_exit()
@@ -1360,7 +1360,7 @@ class UciTests(unittest.TestCase):
         self.expect("bestmove e2e4")
         # Visit another board, then return to the starting pawn structure.
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
-        self.expect_search(3, "cp", 253, "d1e1", nodes=127)
+        self.expect_search(3, "cp", 253, "d1e1", nodes=131)
         self.send("position startpos\ngo depth 1\n")
         self.assertEqual(self.read_search_info(1), ("cp", 99, 38, ["e2e4"]))
         self.expect("bestmove e2e4")
@@ -1515,10 +1515,10 @@ class UciTests(unittest.TestCase):
     def test_quiescence_sees_opening_recaptures(self):
         # Bxc6 no longer appears to win a whole knight at depth one.
         self.send("position startpos moves e2e4 e7e5 g1f3 b8c6 f1b5 a7a6\n")
-        self.expect_search(1, "cp", 91, "b5c6", nodes=45)
-        self.expect_search(2, "cp", 91, "b5c6", nodes=81)
+        self.expect_search(1, "cp", 91, "b5c6", nodes=47)
+        self.expect_search(2, "cp", 91, "b5c6", nodes=83)
         self.send("position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\n")
-        self.expect_search(3, "cp", 84, "e2a6", nodes=630)
+        self.expect_search(3, "cp", 84, "e2a6", nodes=631)
         self.send("quit\n")
         self.expect_exit()
 
@@ -1535,7 +1535,7 @@ class UciTests(unittest.TestCase):
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
         # Quiescence sees exd5 beyond the horizon and rejects Qxd5 already
         # at depth one, instead of stopping after the apparent rook gain.
-        self.expect_search(1, "cp", 210, "d1f1", nodes=53)
+        self.expect_search(1, "cp", 210, "d1f1", nodes=57)
         self.expect_search(2, "cp", 210, "d1f1")
         self.send("quit\n")
         self.expect_exit()

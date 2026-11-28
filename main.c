@@ -2733,22 +2733,19 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             return 0;
         }
         int success;
-        if (i > 0 && beta > alpha + 1) {
-            /* Later moves first ask only whether they can beat alpha.
-               With integer scores, no score lies between alpha and alpha+1.
-               Changing sides negates and reverses these window ends. */
+        if (node_type == PV_NODE && i == 0) {
+            success = negamax(&child, child_depth, ply + 1, PV_NODE, -beta, -alpha,
+                              to, NULL, history, hints, stats, &reply);
+        } else {
+            /* A one-point scout asks whether this move can beat alpha. */
             success = negamax(&child, child_depth, ply + 1, SCOUT_NODE, -alpha - 1, -alpha,
                               to, NULL, history, hints, stats, &reply);
-            /* A better move needs its full score and PV. A result at beta
-               already proves a cutoff, so it needs no second search. */
-            if (success && -reply.score > alpha && -reply.score < beta)
-                success = negamax(&child, child_depth, ply + 1, node_type, -beta, -alpha,
+            /* At the root, get the improving move's line even if the scout
+               reached beta. Below the root that bound already settles the cutoff. */
+            if (success && node_type == PV_NODE && -reply.score > alpha
+                && (ply == 0 || -reply.score < beta))
+                success = negamax(&child, child_depth, ply + 1, PV_NODE, -beta, -alpha,
                                   to, NULL, history, hints, stats, &reply);
-        } else {
-            /* The first move uses the whole available window. */
-            int child_type = i == 0 ? node_type : SCOUT_NODE;
-            success = negamax(&child, child_depth, ply + 1, child_type, -beta, -alpha,
-                              to, NULL, history, hints, stats, &reply);
         }
         /* Pop even on failure, before a cutoff or the next sibling move. */
         if (history != NULL)
