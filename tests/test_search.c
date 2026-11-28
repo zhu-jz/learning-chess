@@ -522,19 +522,16 @@ static void test_root_generation_order(void)
     expect_first_root_move(position, "e5d6");
 }
 
-static void expect_queen_check_nodes(struct Position *position, int ply, struct PositionHistory *history,
-                                    struct SearchTable *table, int alpha, int beta,
-                                    unsigned long long expected_nodes)
+static void expect_queen_scout_nodes(struct Position *position, int ply, struct PositionHistory *history,
+                                     struct SearchTable *table, int alpha, int beta,
+                                     unsigned long long expected_nodes)
 {
     struct SearchStats stats = { 0 };
     stats.table = table;
     struct SearchResult result;
-    int success = negamax(position, 0, ply, PV_NODE, alpha, beta, -1, NULL, history, NULL, &stats, &result);
+    int success = negamax(position, 0, ply, SCOUT_NODE, alpha, beta, -1, NULL, history, NULL, &stats, &result);
     assert(success && result.score == -900 && stats.nodes == expected_nodes);
-    if (expected_nodes == 0)
-        assert(result.pv_length == 0);
-    else
-        expect_move(result, "h8g8");
+    assert(result.pv_length == 0);
 }
 
 static void test_quiescence_bounds(void)
@@ -548,21 +545,27 @@ static void test_quiescence_bounds(void)
     remember_position(&history, &root);
     remember_position(&history, &checked);
     static struct SearchTable table;
-    expect_queen_check_nodes(&checked, 1, &history, &table, -901, -900, 1);
+    expect_queen_scout_nodes(&checked, 1, &history, &table, -901, -900, 1);
     struct Move *evasion = find_saved_move(&table, &checked);
     assert(evasion != NULL);
     expect_same_move(*evasion, legal_move_named(checked, "h8g8"));
     struct TranspositionEntry *entry = find_table_entry(&table, &checked);
     assert(entry->static_eval == NO_STATIC_EVAL && entry->depth == 0);
     assert(entry->bound == BOUND_LOWER && entry->score == -900);
-    expect_queen_check_nodes(&checked, 1, &history, &table, -901, -900, 0); /* Lower = beta. */
-    expect_queen_check_nodes(&checked, 1, &history, &table, -900, -899, 1); /* Lower too low. */
-    expect_queen_check_nodes(&checked, 1, &history, &table, -900, -899, 0); /* Upper = alpha. */
-    expect_queen_check_nodes(&checked, 1, &history, &table, -1000, 0, 1);   /* Need the PV. */
+    expect_queen_scout_nodes(&checked, 1, &history, &table, -901, -900, 0); /* Lower = beta. */
+    expect_queen_scout_nodes(&checked, 1, &history, &table, -900, -899, 1); /* Lower too low. */
+    expect_queen_scout_nodes(&checked, 1, &history, &table, -900, -899, 0); /* Upper = alpha. */
+    /* A PV visit must find Kg8 even with a one-point window and a usable bound. */
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    struct SearchResult result;
+    assert(negamax(&checked, 0, 1, PV_NODE, -901, -900, -1, NULL, &history, NULL, &stats, &result));
+    assert(result.score == -900 && stats.nodes == 1);
+    expect_move(result, "h8g8");
 
     table.bound_count = table.next_bound = 0;
-    expect_queen_check_nodes(&checked, 1, &history, &table, -900, -899, 1);
-    expect_queen_check_nodes(&checked, 1, &history, &table, -901, -900, 1); /* Upper too high. */
+    expect_queen_scout_nodes(&checked, 1, &history, &table, -900, -899, 1);
+    expect_queen_scout_nodes(&checked, 1, &history, &table, -901, -900, 1); /* Upper too high. */
 
     /* Two different White parents can reach the same checked board.
        The saved score belongs to its own reversible history and ply. */
@@ -570,13 +573,53 @@ static void test_quiescence_bounds(void)
     history.count = 3;
     history.positions[1] = root;
     history.positions[2] = checked;
-    expect_queen_check_nodes(&checked, 2, &history, &table, -901, -900, 1);
-    expect_queen_check_nodes(&checked, 2, &history, &table, -901, -900, 0);
+    expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 1);
+    expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 0);
     history.positions[1] = other_parent;
-    expect_queen_check_nodes(&checked, 2, &history, &table, -901, -900, 1);
+    expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 1);
     checked.halfmove_clock++;
     history.positions[2] = checked;
-    expect_queen_check_nodes(&checked, 2, &history, &table, -901, -900, 1);
+    expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 1);
+}
+
+static void test_quiescence_pv(void)
+{
+    /* White has to play Qxd1. Black answers Rxd1 mate. Visit the same
+       position four times so each search can use the preceding bounds. */
+    struct Position position = position_from_fen("3r3k/8/8/8/6Q1/8/PP6/K2r4", "w", "-");
+    struct Move queen = legal_move_named(position, "g4d1");
+    struct Position child = position;
+    assert(apply_move(&child, queen));
+    struct Move rook = legal_move_named(child, "d8d1");
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &position);
+    static struct SearchTable table;
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    int score = -MATE_SCORE + 2;
+    struct {
+        int node_type, alpha, beta;
+        unsigned long long nodes;
+        int pv_length;
+    } visits[] = {
+        { SCOUT_NODE, score - 1, score, 2, 0 }, /* Search and save Qxd1. */
+        { SCOUT_NODE, score - 1, score, 0, 0 }, /* The saved bound suffices. */
+        { PV_NODE,    score - 1, score, 2, 1 }, /* Black only ties its alpha. */
+        { PV_NODE, -INFINITE_SCORE, INFINITE_SCORE, 2, 2 }
+    };
+    for (size_t i = 0; i < sizeof(visits) / sizeof(visits[0]); i++) {
+        struct SearchResult result;
+        stats.nodes = 0;
+        assert(negamax(&position, -1, 0, visits[i].node_type, visits[i].alpha, visits[i].beta,
+                       -1, NULL, &history, NULL, &stats, &result));
+        assert(result.score == score && stats.nodes == visits[i].nodes);
+        assert(result.pv_length == visits[i].pv_length);
+        if (result.pv_length >= 1)
+            expect_same_move(result.pv[0], queen);
+        if (result.pv_length == 2)
+            expect_same_move(result.pv[1], rook);
+        assert(history.count == 1);
+    }
 }
 
 static void test_quiescence_move_selection(void)
@@ -938,11 +981,10 @@ static void test_saved_static_eval(void)
     struct PositionHistory history = { 0 };
     remember_position(&history, &position);
     struct SearchResult result;
-    /* Rxg1 ties alpha. We can report the line we searched, but the
-       initial window already required 500 and the move did not beat it. */
+    /* Rxg1 ties alpha. Its score supplies an upper bound and the PV stays empty. */
     assert(negamax(&position, 0, 0, PV_NODE, 500, 502,
                    -1, NULL, &history, NULL, &stats, &result));
-    expect_move(result, "b1g1");
+    assert(result.pv_length == 0);
     assert(find_saved_move(&table, &position) == NULL);
     struct TranspositionEntry *entry = find_table_entry(&table, &position);
     assert(entry != NULL && entry->bound == BOUND_UPPER && entry->depth == 0);
@@ -1120,10 +1162,10 @@ static void test_razoring(void)
     stats.nodes = 0;
     assert(negamax(&capture, 1, 1, SCOUT_NODE, 500, 501,
                    -1, NULL, NULL, NULL, &stats, &result));
-    assert(stats.nodes == 1 && result.score == 500);
-    expect_move(result, "b1g1");
+    assert(stats.nodes == 1 && result.score == 500 && result.pv_length == 0);
     struct TranspositionEntry *entry = find_table_entry(&table, &capture);
     assert(entry->depth == 0 && entry->bound == BOUND_LOWER);
+    expect_same_move(entry->move, legal_move_named(capture, "b1g1"));
 
     struct Position checked = position_from_fen("7k/8/5K2/7Q/8/8/8/8", "b", "-");
     stats.static_eval_at_ply[0] = -900;
@@ -1369,8 +1411,8 @@ static void test_table_move_ordering(void)
     stats.nodes = 0;
     assert(negamax(&position, 0, 1, SCOUT_NODE, -1, 0,
                    -1, NULL, NULL, NULL, &stats, &result));
-    assert(stats.nodes == 1 && result.pv_length == 1);
-    expect_same_move(result.pv[0], right);
+    assert(stats.nodes == 1 && result.pv_length == 0 && result.score == 0);
+    expect_same_move(entry->move, right);
     assert(negamax(&position, 1, 0, PV_NODE, -1, 0,
                    -1, &left, NULL, NULL, &stats, &result));
     expect_same_move(result.pv[0], left);
@@ -1386,7 +1428,8 @@ static void test_table_move_ordering(void)
     expect_same_move(result.pv[0], push);
     assert(negamax(&position, 0, 1, SCOUT_NODE, -1, 0,
                    -1, NULL, NULL, NULL, &stats, &result));
-    expect_same_move(result.pv[0], right);
+    assert(result.pv_length == 0 && result.score == 0);
+    expect_same_move(entry->move, right);
 
     /* A stale hint cannot keep a depth-one PV visit out of quiescence. */
     set_start_position(&position);
@@ -1980,10 +2023,10 @@ static void test_previous_move_evasions(void)
        the two quiescence nodes, and neither horizon search teaches a reply. */
     hints.quiet_history[BLACK][kg8.from][kg8.to] = 0;
     hints.quiet_history[BLACK][kg7.from][kg7.to] = 0;
-    assert(negamax(&rook, 1, 0, SCOUT_NODE, 799, 800, -1, &rh1, NULL, &hints, &stats, &result));
+    assert(negamax(&rook, 1, 0, PV_NODE, 799, 801, -1, &rh1, NULL, &hints, &stats, &result));
     assert(result.score == 800 && result.pv_length >= 2);
     expect_same_move(result.pv[1], kg8);
-    assert(negamax(&knight, 1, 0, SCOUT_NODE, 799, 800, -1, &nf3, NULL, &hints, &stats, &result));
+    assert(negamax(&knight, 1, 0, PV_NODE, 799, 801, -1, &nf3, NULL, &hints, &stats, &result));
     assert(result.score == 800 && result.pv_length >= 2);
     expect_same_move(result.pv[1], kg7);
     assert(after_rook->score[BLACK_KING][kg8.to] == 2);
@@ -2757,6 +2800,7 @@ int main(void)
     test_aspiration_windows();
     test_promotion_averages();
     test_quiescence_bounds();
+    test_quiescence_pv();
     test_quiescence_move_selection();
     test_quiescence_capture_order();
     test_quiescence_futility();

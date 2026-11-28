@@ -2168,12 +2168,9 @@ static int enter_search_child(const struct Position *position, struct Move move,
     return 1;
 }
 
-static void keep_best_line(struct SearchResult *result, struct Move move,
-                           int score, const struct SearchResult *reply)
+static void copy_move_line(struct SearchResult *result, struct Move move,
+                           const struct SearchResult *reply)
 {
-    if (score <= result->score)
-        return;
-    result->score = score;
     result->pv[0] = move;
     for (int i = 0; i < reply->pv_length; i++)
         result->pv[i + 1] = reply->pv[i];
@@ -2319,8 +2316,8 @@ static int generate_quiescence_moves(const struct Position *position, struct Mov
 /* The common node entry has already checked for mate, draws and the ply limit.
    Use its legal list for evasions or reuse the buffer to order captures before testing pins. */
 static int quiescence(const struct Position *position, struct Move moves[], int count,
-                      int depth, int ply, int alpha, int beta, int in_check, int uncorrected_eval,
-                      int previous_to, const struct Move *preferred,
+                      int depth, int ply, int node_type, int alpha, int beta, int in_check,
+                      int uncorrected_eval, int previous_to, const struct Move *preferred,
                       struct PositionHistory *history, struct MoveHints *hints,
                       struct SearchStats *stats, struct SearchResult *result)
 {
@@ -2357,7 +2354,7 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
     } else {
         count = generate_quiescence_moves(position, moves, depth, previous_to, preferred, hints);
     }
-    int starting_alpha = alpha;
+    const struct Move *best_move = NULL;
     /* Stand pat can use a table bound. The capture margin always starts
        from the corrected static evaluation of this board. */
     int futility_base = stats->static_eval_at_ply[ply] + 139;
@@ -2404,7 +2401,10 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
         if (!enter_search_child(position, move, &child, ply, history, hints, stats))
             return 0;
         struct SearchResult reply;
-        int success = negamax(&child, depth - 1, ply + 1, SCOUT_NODE, -beta, -alpha,
+        /* A PV reply inherits the whole remaining window. A scout only
+           asks whether this move can reach beta. Both change sides. */
+        int child_beta = node_type == PV_NODE ? -alpha : 1 - beta;
+        int success = negamax(&child, depth - 1, ply + 1, node_type, -beta, child_beta,
                               to, NULL, history, hints, stats, &reply);
         if (history != NULL)
             history->count--;
@@ -2418,16 +2418,19 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
             fprintf(stderr, "root-score %s %d\n", text, score);
         }
 #endif
-        keep_best_line(result, move, score, &reply);
-        if (score > alpha)
-            alpha = score;
-        if (alpha >= beta)
+        if (score <= result->score)
+            continue;
+        result->score = score;
+        if (score <= alpha)
+            continue;
+        best_move = &moves[i];
+        if (node_type == PV_NODE)
+            copy_move_line(result, move, &reply);
+        if (score >= beta)
             break;
+        alpha = score;
     }
     if (stats->table != NULL) {
-        const struct Move *best_move = NULL;
-        if (alpha > starting_alpha)
-            best_move = &result->pv[0];
         /* Like the reference, quiescence records a lower bound at beta
            and an upper bound after exhausting its tactical moves. */
         enum ScoreBound bound = result->score >= beta ? BOUND_LOWER : BOUND_UPPER;
@@ -2525,7 +2528,6 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
 
     int in_check = is_in_check(position, position->side_to_move);
-    int narrow_horizon = depth <= 0 && beta == alpha + 1;
     /* The root driver chooses its own first move. Below the root a
        matching table move can guide ordering at any saved depth. */
     struct Move preferred_from_table;
@@ -2548,8 +2550,9 @@ static int negamax(const struct Position *position, int depth, int ply, int node
                 ply, depth + 1, depth, stats->nodes);
 #endif
     }
-    /* A reduced PV visit still builds its line, even in a narrow window. */
-    if (narrow_horizon && history != NULL && stats->table != NULL
+    /* A scout can finish on a saved bound. A PV visit still searches for
+       its continuation, even when the window is only one point wide. */
+    if (depth <= 0 && node_type == SCOUT_NODE && history != NULL && stats->table != NULL
         && quiescence_cutoff(stats->table, position, ply, depth, previous_to, history, alpha, beta, &result->score)) {
         free(moves);
         return 1;
@@ -2629,8 +2632,8 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
     stats->static_eval_at_ply[ply] = static_eval;
     if (depth <= 0) {
-        int success = quiescence(position, moves, count, depth, ply, alpha, beta, in_check, uncorrected_eval,
-                                 previous_to, preferred, history, hints, stats, result);
+        int success = quiescence(position, moves, count, depth, ply, node_type, alpha, beta, in_check,
+                                 uncorrected_eval, previous_to, preferred, history, hints, stats, result);
         free(moves);
         return success;
     }
@@ -2771,7 +2774,10 @@ static int negamax(const struct Position *position, int depth, int ply, int node
            another move beats alpha. UCI counts the root as level one. */
         if (ply == 0 && (i == 0 || score > alpha))
             result->selective_depth = stats->deepest_pv_ply + 1;
-        keep_best_line(result, moves[i], score, &reply);
+        if (score > result->score) {
+            result->score = score;
+            copy_move_line(result, moves[i], &reply);
+        }
         if (score > alpha)
             alpha = score;
         else if (hints != NULL && i < 32)

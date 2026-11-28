@@ -4164,6 +4164,42 @@ return −942 internal units, and search two nodes. Set beta to −1452 with
 the same starting alpha of −32001, and fxe4 answers the question in one
 node. The second pawn capture never needs to be played.
 
+## Lesson 90 — Which quiescence moves belong in the principal variation?
+
+Return to the forced check from Lesson 88. The position is
+`3r3k/8/8/8/6Q1/8/PP6/K2r4 w - - 0 1`. White must play Qxd1 and Black
+replies Rxd1 mate. Searching from this board gives White a score of −31998,
+two plies away from the engine's mate score of −32000.
+
+A scout asks whether White can reach beta. If it searches a move that
+succeeds, it can save that move and a lower bound in the table. A principal
+variation (PV) search also builds a line. Whenever a played move improves
+both the best score and alpha, it copies that move followed by the child's
+PV. Reaching beta counts as an improvement. Merely tying alpha leaves
+the line empty if no earlier move improved it.
+
+Here are four successive visits at quiescence depth −1. Start with an
+empty table and keep it between visits. The C engine and the reference
+return −31998 every time and agree on each node count and continuation.
+
+| Visit | White's window | Nodes this visit | Continuation |
+| --- | --- | ---: | --- |
+| Scout | −31999 to −31998 | 2 | Empty |
+| Same scout again | −31999 to −31998 | 0 | Empty |
+| PV | −31999 to −31998 | 2 | Qxd1 |
+| PV | −32001 to +32001 | 2 | Qxd1 Rxd1# |
+
+The second scout can answer from the saved lower bound. The third visit
+still searches the check evasion. A PV child receives the window
+`[-beta, -alpha]`, so Black's alpha is +31998. Rxd1# scores exactly
++31998, and Black returns an empty line. White beats its own alpha and
+records Qxd1. In the last visit Black also beats alpha, so White can copy
+the mating reply.
+
+In C, `quiescence` passes the node type to each child. A scout child gets
+the one-point window `[-beta, 1 - beta]`. The move used as a table hint
+is kept separately from the line copied into the PV.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
