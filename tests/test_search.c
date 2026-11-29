@@ -540,8 +540,9 @@ static void test_first_root_cutoff(void)
         clear_move_hints(&hints);
         int success = negamax(&root, 1, 0, PV_NODE, -9, 9, -1, preferred, NULL, &hints, &stats, &result);
         assert(success && result.score == 900);
-        expect_move(result, "g6b1");
-        assert(stats.nodes == (trial == 0 ? 1 : 2));
+        /* At the horizon both children keep White's queen advantage. */
+        expect_same_move(result.pv[0], trial == 0 ? queen_move : moves[0]);
+        assert(stats.nodes == 1);
     }
     /* One history point for Ke5 settles the order before the tie-break. */
     clear_move_hints(&hints);
@@ -1648,6 +1649,17 @@ static void test_pv_depth_reduction(void)
                    -1, NULL, NULL, NULL, &stats, &result));
     expect_move(result, "h8g8");
     assert(stats.deepest_pv_ply == 2);
+
+    /* After c8=Q, reducing one ply to zero keeps the material score.
+       Reducing two plies to one reaches the full move loop and draws. */
+    position = position_from_fen("2Q5/k7/2K5/8/8/8/8/8", "b", "-");
+    stats.nodes = 0;
+    assert(negamax(&position, 1, 1, PV_NODE, -2000, 2000,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == -900 && result.pv_length == 0 && stats.nodes == 0);
+    assert(negamax(&position, 2, 1, PV_NODE, -2000, 2000,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == 0 && result.pv_length == 0 && stats.nodes == 0);
 }
 
 static void test_promotion_averages(void)
@@ -2997,11 +3009,11 @@ int main(void)
     result = search_at_horizon(position, 0, -INFINITE_SCORE, INFINITE_SCORE, 900, &stats);
     expect_move(result, "e2e1q");
 
-    /* The generated horizon promotion is a queen. Here it stalemates,
-       so standing pat keeps the pawn. Main search can still underpromote. */
+    /* c8=Q stalemates Black, but Black's unchecked horizon visit
+       stands pat with a queen less. */
     position = position_from_fen("8/k1P5/2K5/8/8/8/8/8", "w", "-");
-    result = search_at_horizon(position, 0, -INFINITE_SCORE, INFINITE_SCORE, 100, &stats);
-    assert(result.pv_length == 0);
+    result = search_at_horizon(position, 0, -INFINITE_SCORE, INFINITE_SCORE, 900, &stats);
+    expect_move(result, "c7c8q");
 
     /* Only Kg8 evades check. Even a favorable stand-pat cutoff is forbidden. */
     position = position_from_fen("7k/2p5/5K2/8/8/8/8/7R", "b", "-");
@@ -3019,12 +3031,17 @@ int main(void)
                                -INFINITE_SCORE, INFINITE_SCORE, -400, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
 
-    /* Terminal detection must precede both stand pat and the recursion cap. */
+    /* An unchecked horizon keeps its evaluation even with no legal move. */
     position = position_from_fen("k7/8/1QK5/8/8/8/8/8", "b", "-");
-    result = search_at_horizon(position, 0, -2000, -1000, 0, &stats);
+    result = search_at_horizon(position, 0, -2000, -1000, -900, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
-    result = search_at_horizon(position, MAX_SEARCH_PLY, -2000, -1000, 0, &stats);
+    result = search_at_horizon(position, MAX_SEARCH_PLY, -2000, -1000, -900, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
+    position.halfmove_clock = 100;
+    result = search_at_horizon(position, 1, -2000, -1000, 0, &stats);
+    assert(stats.nodes == 0 && result.pv_length == 0);
+
+    /* Checkmate still takes priority at the recursion cap. */
     position = position_from_fen("k7/1Q6/2K5/8/8/8/8/8", "b", "-");
     result = search_at_horizon(position, MAX_SEARCH_PLY, -INFINITE_SCORE, INFINITE_SCORE,
                                -MATE_SCORE + MAX_SEARCH_PLY, &stats);

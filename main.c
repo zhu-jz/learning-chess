@@ -2595,12 +2595,11 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         return 0;
     }
 
-    /* Check for terminal positions even at depth zero. Otherwise a mate on
-       the last searched move would be mistaken for a static evaluation. */
-    if (count == 0) {
-        result->score = 0;
-        if (is_in_check(position, position->side_to_move) == 1)
-            result->score = -MATE_SCORE + ply;
+    int in_check = is_in_check(position, position->side_to_move);
+    /* Checkmate ends the search even at the horizon. A terminal UCI root
+       also needs an immediate result because it has no move to report. */
+    if (count == 0 && (in_check || (ply == 0 && depth > 0))) {
+        result->score = in_check ? -MATE_SCORE + ply : 0;
         free(moves);
         return 1;
     }
@@ -2642,7 +2641,6 @@ static int negamax(const struct Position *position, int depth, int ply, int node
 
     const struct TranspositionEntry *entry = find_table_entry(stats->table, position);
     int main_search = depth > 0;
-    int in_check = is_in_check(position, position->side_to_move);
     stats->in_check_at_ply[ply] = in_check;
     if (main_search) {
         if (hints != NULL && previous_to < 0)
@@ -2994,6 +2992,10 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             break;
         }
     }
+    /* Only the full move loop can establish stalemate. Outside check,
+       quiescence has already returned its stand-pat or tactical score. */
+    if (count == 0)
+        result->score = 0;
     const struct Move *best_move = NULL;
     if (alpha > starting_alpha)
         best_move = &result->pv[0];
@@ -3036,7 +3038,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             update_earlier_replies(hints, position->board[previous_to], previous_to,
                                    ply - 1, stats->in_check_at_ply[ply - 1], -penalty);
         }
-    } else if (hints != NULL && ply > 0 && previous_to >= 0
+    } else if (count > 0 && hints != NULL && ply > 0 && previous_to >= 0
                && hints->noncapture_history[ply - 1] != NULL) {
         int weight = fail_low_weight(stats, ply, depth, node_type, result->score);
         int bonus = history_bonus(depth) * weight;

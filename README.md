@@ -4557,6 +4557,47 @@ chooses **c8=Q** in 11. The fixed comparison set still has **28 of 48**
 exact results. This position gives us a separate question to examine
 about how quiescence recognizes the end of a game.
 
+## Lesson 100 — When does search recognize stalemate?
+
+White has a king on c6 and a pawn on c7. Black has only a king on a7.
+After **c8=Q**, the queen covers a8 and b8 along the eighth rank
+and a6 along the c8–b7–a6 diagonal. The white king covers b6 and b7.
+Black is outside check and has no legal move.
+The game is drawn.
+
+Why, then, do both engines choose c8=Q at depth one and report **+856 cp
+in 11 nodes**? The answer depends on which search sees Black's turn.
+
+| Where the position is examined | What the search does |
+| --- | --- |
+| UCI root after c8=Q | Reports a draw. C prints `bestmove 0000`. |
+| Main search below the root | If the full move loop finds no legal move outside check, it scores the draw at zero. |
+| Quiescence outside check | Starts with the static evaluation (the stand-pat score). With no tactical move to improve it, Black keeps the evaluation of being a queen down. |
+
+A depth-one search reaches the third row immediately after promotion.
+The C engine already has the legal move list at this point. Previously
+it returned zero as soon as it saw the empty list. Now `negamax` lets
+the search that examines the position assign its score. The distinction
+also matters when a depth reduction sends a main-search visit into
+quiescence. In check, the engine still looks for an evasion and scores
+checkmate when none exists.
+
+These commands show both results in the same UCI session.
+
+```text
+position fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1
+go depth 1
+position fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1 moves c7c8q
+go depth 1
+```
+
+The fixed-depth comparison now has **29 of 48 exact results**, up from
+28. At depth two both engines still choose c8=Q at +856 cp. C uses 22
+nodes and the reference uses 21. On the retry, C plays ...Ka6 after
+c8=N a second time. The reference skips that reply. At depths three
+and four the reference finds mate in two with c8=R. C chooses Kd7 at
+both depths and misses the mate.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

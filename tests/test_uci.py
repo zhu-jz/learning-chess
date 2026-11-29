@@ -1323,7 +1323,7 @@ class UciTests(unittest.TestCase):
         self.expect_search(2, "cp", 0, "h8g7", nodes=36)
         # A fail-high shortens the depth-three retry to depth two.
         self.send("ucinewgame\nposition fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1\n")
-        self.expect_search(3, "cp", 529, "c7c8r", nodes=35)
+        self.expect_search(3, "cp", 855, "c6d7", nodes=72)
         self.send("quit\n")
         self.expect_exit()
 
@@ -1373,6 +1373,7 @@ class UciTests(unittest.TestCase):
 
     def test_principal_variations_can_be_played(self):
         kiwipete = "fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+        promotion = "fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1"
         # Each tuple gives the root-side optimism used to evaluate the reported leaf.
         # A later iteration can reuse an evaluation from an earlier iteration.
         positions = [
@@ -1381,7 +1382,7 @@ class UciTests(unittest.TestCase):
             ("fen 7k/8/8/3pP3/8/8/8/K7 w - d6 0 1", (0, 0, 85)),
             ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1", (0, 0, 0)),
             ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1", (0, 0, 0)),
-            ("fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1", (0, 0, 0)),
+            (promotion, (0, 0, 0)),
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", (0, 0, 0)),
             ("fen 7k/8/5KQ1/8/8/8/8/8 w - - 0 1", (0, 136, 136)),
             ("fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1", (0, 0, -125)),
@@ -1399,7 +1400,7 @@ class UciTests(unittest.TestCase):
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", 3): (-2568, -2568),
             ("startpos", 3): (182, 364),
             ("fen 7k/8/8/3pP3/8/8/8/K7 w - d6 0 1", 3): (297, 298),
-            ("fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1", 3): (1004, 1101),
+            (promotion, 3): (691, 1779),
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", 1): (-2217, -2568),
         }
         for position, optimisms in positions:
@@ -1407,6 +1408,8 @@ class UciTests(unittest.TestCase):
                 self.send("ucinewgame\nposition " + position + "\ngo depth 3\n")
                 reports = [self.read_search_info(depth) for depth in range(1, 4)]
                 final_pv = reports[-1][3]
+                if position == promotion:
+                    self.assertEqual(reports[0], ("cp", 856, 11, ["c7c8q"]))
                 if position == "fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1":
                     self.assertEqual(reports, [("mate", -1, 23, ["h8h7"]),
                                                ("mate", -1, 25, ["h8h7", "g5g7"]),
@@ -1431,7 +1434,14 @@ class UciTests(unittest.TestCase):
                         self.expect_check("white" if side == "w" else "black", True)
                         distance = (len(pv) + 1) // 2
                         self.assertEqual(score, distance if len(pv) % 2 else -distance)
-                    elif legal_moves:
+                    elif not pv and not legal_moves:
+                        self.assertEqual(score, 0)  # Stalemate at the root.
+                    else:
+                        if not legal_moves:
+                            # These two iterations reach stalemate in quiescence.
+                            self.assertEqual((position, pv), (promotion, ["c7c8q"]))
+                            self.assertIn(depth, (1, 2))
+                            self.expect_check("black", False)
                         # Recover the leaf score in reference units before checking UCI rounding.
                         sign = -1 if len(pv) % 2 else 1
                         optimism = optimisms[depth - 1]
@@ -1444,8 +1454,6 @@ class UciTests(unittest.TestCase):
                             self.assertEqual(root_score, expected_static)
                             root_score = searched
                         self.assertEqual(score, int(root_score * 100 / 208))
-                    else:
-                        self.assertEqual(score, 0)
         self.send("quit\n")
         self.expect_exit()
 
