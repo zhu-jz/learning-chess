@@ -2567,6 +2567,65 @@ static void test_fail_low_history(void)
     }
 }
 
+static void test_refuted_previous_move(void)
+{
+    /* Force ...Kg7 first. White can raise alpha after each king move.
+       Start the reply entries at 20 so even a depth-one penalty is visible. */
+    struct {
+        char *board;
+        int table_hit, kg7_killer_slot;
+        int kg7_score, kh7_score;
+    } cases[] = {
+        { "7k/8/8/8/8/8/8/K7", 0, 0, 19, 20 }, /* Miss selects the first move. */
+        { "7k/8/8/8/8/8/8/K7", 1, 0, 20, 15 }, /* Eval-only hit selects the second. */
+        { "7k/8/8/8/8/8/8/K7", 1, 1, 19, 15 }, /* Kg7 is the newest killer. */
+        { "7k/8/8/8/8/8/8/K7", 1, 2, 20, 15 }, /* Kg7 is the older killer. */
+        { "7k/6P1/8/8/8/8/8/K7", 0, 0, 20, 20 }, /* ...Kxg7 took a pawn. */
+        { "7k/8/8/8/8/8/p7/K7", 0, 0, 19, 20 }  /* White's reply is Kxa2. */
+    };
+    static struct SearchTable table;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct Position parent = position_from_fen(cases[i].board, "b", "-");
+        struct Move kg7 = legal_move_named(parent, "h8g7");
+        clear_move_hints(&hints);
+        struct ReplyHistory *row = &hints.continuation[WHITE_KING][0]; /* After Ka1. */
+        hints.replies_at_ply[1] = row;
+        for (int to = 0; to < 64; to++)
+            row->score[BLACK_KING][to] = 20;
+        if (cases[i].kg7_killer_slot > 0)
+            remember_killer(&hints, 1, kg7);
+        if (cases[i].kg7_killer_slot == 2)
+            remember_killer(&hints, 1, legal_move_named(parent, "h8h7"));
+        table.position_count = table.next_position = 0;
+        if (cases[i].table_hit)
+            entry_for_position(&table, &parent)->static_eval = 0;
+        struct SearchStats stats = { 0 };
+        stats.table = &table;
+        struct SearchResult result;
+        assert(negamax(&parent, 3, 1, PV_NODE, 10, 11, 0, &kg7, NULL, &hints, &stats, &result));
+        assert(result.score == 0);
+        assert(row->score[BLACK_KING][54] == cases[i].kg7_score);
+        assert(row->score[BLACK_KING][55] == cases[i].kh7_score);
+        assert(row->score[BLACK_KING][62] == 20); /* ...Kg8 was never selected for a penalty. */
+    }
+
+    /* White also finds a reply inside a wide window. The improvement
+       shortens depth two to one, so the old entry loses one point. */
+    struct Position child = position_from_fen("8/7k/8/8/8/8/P7/K7", "w", "-");
+    clear_move_hints(&hints);
+    struct ReplyHistory *row = &hints.continuation[WHITE_KING][0];
+    row->score[BLACK_KING][55] = 20; /* ...Kh7 after Ka1. */
+    hints.replies_at_ply[1] = row;
+    hints.penalize_if_refuted[1] = 1;
+    hints.noncapture_history[1] = &hints.quiet_history[BLACK][63][55];
+    struct SearchStats stats = { 0 };
+    stats.static_eval_at_ply[1] = -100;
+    struct SearchResult result;
+    assert(negamax(&child, 2, 2, PV_NODE, -200, 200, 55, NULL, NULL, &hints, &stats, &result));
+    assert(result.score == 100 && row->score[BLACK_KING][55] == 19);
+    assert(hints.quiet_history[BLACK][63][55] == 0);
+}
+
 static void test_quiet_history(void)
 {
     clear_move_hints(&hints);
@@ -3032,6 +3091,7 @@ int main(void)
     test_quiet_history();
     test_history_from_evaluation();
     test_fail_low_history();
+    test_refuted_previous_move();
     test_history_penalties();
     puts("Search checks passed");
     return 0;

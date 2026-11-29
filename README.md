@@ -4421,6 +4421,43 @@ The opening still matches through all 150 moves searched at depth four.
 In the Ke6/Qb4 versus Kh8 ending, C chooses Qb8 in 261 nodes and the
 reference finds mate in two with Kf7 in 270.
 
+## Lesson 97 — Which earlier move allowed a strong reply?
+
+In the depth-four opening search, Black tries both …b6 and …c6 after
+1.e4. Each time, White finds 2.d4. Lesson 95 taught the engine to
+remember White's successful reply. There is also something to learn
+about Black's choice. The continuation-history row for e4 records how
+well each Black reply has worked after that particular move.
+
+The parent marks a noncapturing move for a possible penalty in two cases.
+First, its place in the move list matters. A transposition-table miss
+selects the first candidate, and a hit selects the second. A hit counts
+even if the entry contains only an evaluation. Second, the newest killer
+at the parent's ply qualifies wherever it appears in the list.
+
+The child applies the penalty when it finishes searching with a move that
+raised alpha. That reply can be a capture, and it can finish inside the
+window or reach beta. The penalty goes to the previous move's
+continuation histories. Its main-history entry receives no penalty from
+this rule.
+
+| Node | Black's move after e4 | Why it qualifies | Reply | Entry before → after |
+| ---: | --- | --- | --- | ---: |
+| 104 | b6 | Newest killer, tried first after a table hit | d4 | 2 → 1 |
+| 107 | c6 | Second candidate after a table hit | d4 | 0 → −3 |
+
+Both engines give these updates. At node 107, White's search finishes at
+depth two. The depth penalty is 548. Weighting it by 993/1024 gives a
+penalty of 531. The nearest continuation row receives
+`−531 × 949 / 1024 = −492`, rounded toward zero. At 128 units per stored
+point, the entry goes from 0 to −3. The existing continuation update
+handles older rows and the shorter lookback after a check evasion.
+
+From the starting position, the fixed-depth comparison still matches all
+150 played moves in order and the line **1.e4 b6 2.d4** at +267 cp.
+In the Ke6/Qb4 versus Kh8 ending, C still chooses Qb8 in 261 nodes,
+while the reference finds mate in two with Kf7 in 270.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

@@ -150,6 +150,7 @@ struct MoveHints {
     struct Move countermove[PIECE_COUNT][64]; /* Previous piece and destination. */
     signed char quiet_history[2][64][64]; /* Color, starting square, destination. */
     signed char *noncapture_history[MAX_SEARCH_PLY]; /* Entry for the move played at this ply. */
+    int penalize_if_refuted[MAX_SEARCH_PLY];
     int capture_history[PIECE_COUNT][64][WHITE_KING + 1]; /* Mover, destination, victim type. */
 };
 
@@ -1592,6 +1593,7 @@ static void clear_move_hints(struct MoveHints *hints)
     struct Move empty = { -1, -1, EMPTY, -1, -1, -1 };
     for (int ply = 0; ply < MAX_SEARCH_PLY; ply++) {
         hints->noncapture_history[ply] = NULL;
+        hints->penalize_if_refuted[ply] = 0;
         hints->killers[ply][0] = empty;
         hints->killers[ply][1] = empty;
     }
@@ -2856,8 +2858,15 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             signed char *move_history = &hints->quiet_history[position->side_to_move][moves[i].from][to];
             main_history = *move_history;
             hints->noncapture_history[ply] = NULL;
-            if (position->board[moves[i].to] == EMPTY && moves[i].en_passant_capture_square == -1)
+            hints->penalize_if_refuted[ply] = 0;
+            if (position->board[moves[i].to] == EMPTY && moves[i].en_passant_capture_square == -1) {
                 hints->noncapture_history[ply] = move_history;
+                /* A table hit at entry shifts the selected candidate from first to second,
+                   even if the table supplied only an evaluation. */
+                int candidate_number = entry != NULL ? 2 : 1;
+                hints->penalize_if_refuted[ply] = i + 1 == candidate_number
+                    || same_move(moves[i], hints->killers[ply][0]);
+            }
         }
         stats->move_stat_at_ply[ply] = 128 * (2 * last + two_back + four_back) + 64 * main_history - 4123;
         if (!enter_search_child(position, moves[i], &child, ply, history, hints, stats)) {
@@ -2990,6 +2999,11 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             int bonus_depth = depth + (result->score > beta + 140);
             record_quiet_results(hints, position, replies, two_plies_back, bonus_depth, best,
                                  failed_moves, failed_count);
+        }
+        if (ply > 0 && previous_to >= 0 && hints->penalize_if_refuted[ply - 1]) {
+            int penalty = history_penalty(depth) * 993 / 1024;
+            update_earlier_replies(hints, position->board[previous_to], previous_to,
+                                   ply - 1, stats->in_check_at_ply[ply - 1], -penalty);
         }
     } else if (hints != NULL && ply > 0 && previous_to >= 0
                && hints->noncapture_history[ply - 1] != NULL) {
