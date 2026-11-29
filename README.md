@@ -4340,6 +4340,44 @@ At depth four, C chooses d4 in 122 nodes. The reference chooses e4 in
 150. In the queen ending from Lesson 93, C now chooses Qb8 in 261
 nodes and misses the reference's mate in two with Kf7 in 270 nodes.
 
+## Lesson 95 — Which quiet moves should a completed search remember?
+
+A move can raise alpha and give us a better line even when the search
+continues. When the node finishes, the engine remembers the quiet move
+that raised alpha to its final value. It becomes the newest killer at
+this ply and the countermove to the previous move, if there was one.
+
+In `record_quiet_results`, the depth determines how much to change the
+history entries. Use the depth at the end of the move loop. Add one if
+the best score beats beta by more than 140 internal units. The winning
+quiet move receives `history_bonus(depth) × 873 / 1024`. Each quiet move
+among the first 32 candidates that was searched and failed to raise
+alpha receives `-history_penalty(depth) × 1185 / 1024` in main history.
+An earlier move that raised alpha escapes the penalty when a later move
+overtakes it. A skipped move contributed no score, so it gets no penalty.
+
+Follow White's e4 entry across two opening iterations. These are stored
+history points. The middle column is the change passed to the update
+function, in units of 1/64 of a point.
+
+| Event | Change | Entry before → after |
+| --- | ---: | ---: |
+| Node 36, the evaluation improves after e4 | +1648 | 0 → 25 |
+| e4 reaches beta on the first depth-two attempt | +302 | 25 → 28 |
+| e4 stays best on the retry, which finishes at depth one | −28 | 28 → 27 |
+| Node 57, the evaluation improves after e4 again | +1488 | 27 → 44 |
+
+The depth-one formula gives `388 × 1 − 421 = −33`. Multiplying by
+`873 / 1024` and rounding toward zero gives the small negative update.
+Both sources of feedback now write to the same signed-byte entry using
+the decay and rounding from Lesson 94.
+
+From a fresh starting position at depth four, both engines choose e4,
+score +267 cp, and give the line **1.e4 b6 2.d4**. The opening comparison
+checks all 150 played moves in order, including their ply. In the queen
+ending C chooses Qb8 in 261 nodes, while the reference finds mate in
+two with Kf7 in 270.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

@@ -45,7 +45,7 @@ def check_attempts(ours, theirs):
         assert list(c_attempt[3].items()) == list(ref_attempt[3].items())
 
 
-def check_report(output, score, nodes, move, depth=1, seldepth=None):
+def check_report(output, score, nodes, pv, depth=1, seldepth=None):
     if seldepth is None:
         seldepth = depth
     reports = [line.split() for line in output.splitlines() if line.startswith(f"info depth {depth} ")]
@@ -56,8 +56,12 @@ def check_report(output, score, nodes, move, depth=1, seldepth=None):
     start = fields.index("score")
     assert fields[start:start + 3] == ["score", "cp", str(score)]
     assert int(fields[fields.index("nodes") + 1]) == nodes
-    assert fields[fields.index("pv") + 1:] == [move]
-    assert f"bestmove {move}" in output.splitlines()
+    moves = pv.split()
+    assert fields[fields.index("pv") + 1:] == moves
+    best = next(line.split() for line in output.splitlines() if line.startswith("bestmove "))
+    assert best[:2] == ["bestmove", moves[0]]
+    if len(best) > 2:
+        assert best[2:] == ["ponder", moves[1]]
 
 
 def depth_two_start(trace):
@@ -133,6 +137,16 @@ def compare(engine):
     check_a6_return(ours, theirs)
     check_report(ours.stdout, 175, 78, "e2e4", depth=3, seldepth=2)
     check_report(theirs.stdout, 175, 78, "e2e4", depth=3, seldepth=2)
+
+    ours = run([engine], position + "go depth 4\n")
+    theirs = run([sys.executable, "-B", trace, "--moves"],
+                 position + "bench 1 1 4 current depth\n")
+    for report in (ours.stdout, theirs.stdout):
+        check_report(report, 267, 150, "e2e4 b7b6 d2d4", depth=4, seldepth=3)
+    c_moves = [line for line in ours.stderr.splitlines() if line.startswith("play ")]
+    ref_moves = [line for line in theirs.stderr.splitlines() if line.startswith("play ")]
+    assert len(c_moves) == 150 and c_moves == ref_moves
+    print("At depth four all 150 played moves match, including their ply and visit order.")
 
 
 def check_a6_return(ours, theirs):

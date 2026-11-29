@@ -545,7 +545,7 @@ static void test_first_root_cutoff(void)
     }
     /* One history point for Ke5 settles the order before the tie-break. */
     clear_move_hints(&hints);
-    update_quiet_history(&hints, WHITE, moves[0], 1);
+    hints.quiet_history[WHITE][moves[0].from][moves[0].to] = 1;
     struct Move pair[] = { queen_move, moves[0] };
     order_quiet_moves(&root, pair, 2, &hints, NULL, NULL);
     expect_same_move(pair[0], moves[0]);
@@ -1922,7 +1922,7 @@ static void test_reply_history_pruning(void)
                    63, &first, NULL, &hints, &stats, &result));
     expect_move(result, "d1b1");
     assert(hints.quiet_history[WHITE][kb1.from][kb1.to] == 0);
-    assert(hints.quiet_history[WHITE][ka2.from][ka2.to] == -1);
+    assert(hints.quiet_history[WHITE][ka2.from][ka2.to] == -2);
 }
 
 static void test_capture_history(void)
@@ -2068,7 +2068,7 @@ static void test_evasion_ordering(void)
     struct Position position = position_from_fen("4r2k/8/8/1B6/8/8/8/4K3", "w", "-");
     clear_move_hints(&hints);
     struct Move block = legal_move_named(position, "b5e2");
-    hints.quiet_history[WHITE][block.from][block.to] = HISTORY_LIMIT;
+    hints.quiet_history[WHITE][block.from][block.to] = 127;
     struct Move *moves = malloc(MAX_MOVES * sizeof(struct Move));
     assert(moves != NULL && is_in_check(&position, WHITE));
     int count = generate_moves(&position, moves);
@@ -2085,7 +2085,7 @@ static void test_evasion_ordering(void)
     position = position_from_fen("7k/8/8/3pP3/4K3/8/8/8", "w", "d6");
     struct Move ep = legal_move_named(position, "e5d6");
     struct Move step = legal_move_named(position, "e4f4");
-    hints.quiet_history[WHITE][step.from][step.to] = HISTORY_LIMIT;
+    hints.quiet_history[WHITE][step.from][step.to] = 127;
     assert(evasion_score(&position, ep, &hints, NULL) > evasion_score(&position, step, &hints, NULL));
     /* Promoting on d8 blocks the rook's check along the eighth rank.
        With no victim, choosing a queen adds no capture bonus. */
@@ -2136,7 +2136,7 @@ static void test_previous_move_evasions(void)
     assert(after_knight->score[BLACK_KING][kg7.to] == 0);
     /* If Kg7 had been tried and failed before Kg8 improved the score,
        the same reference update gives Kg7 a penalty in this row alone. */
-    record_quiet_reply(after_knight, NULL, &checked, 2, kg8, &kg7, 1);
+    record_quiet_results(&hints, &checked, after_knight, NULL, 2, kg8, &kg7, 1);
     assert(after_knight->score[BLACK_KING][kg7.to] == -4);
     assert(after_knight->score[BLACK_KING][kg8.to] == 2);
     assert(after_rook->score[BLACK_KING][kg7.to] == 0);
@@ -2192,7 +2192,7 @@ static void test_two_plies_back(void)
     struct Move expected[] = { a3, h3 };
     for (int i = 0; i < 2; i++) {
         clear_move_hints(&hints);
-        hints.quiet_history[BLACK][a6.from][a6.to] = HISTORY_LIMIT;
+        hints.quiet_history[BLACK][a6.from][a6.to] = 127;
         hints.continuation[BLACK_PAWN][a6.to].score[WHITE_PAWN][a3.to] = 1;
         hints.continuation[WHITE_PAWN][e4.to].score[WHITE_PAWN][h3.to] = 3;
         struct SearchStats stats = { 0 };
@@ -2218,7 +2218,7 @@ static void test_two_plies_back(void)
     expect_same_move(result.pv[0], h3);
     assert(last->score[WHITE_PAWN][h3.to] == 6 && older->score[WHITE_PAWN][h3.to] == 7);
     assert(older->score[WHITE_PAWN][a3.to] == 0); /* Never tried after h3 cut off. */
-    record_quiet_reply(last, older, &position, 4, h3, &a3, 1);
+    record_quiet_results(&hints, &position, last, older, 4, h3, &a3, 1);
     assert(last->score[WHITE_PAWN][a3.to] == -11 && older->score[WHITE_PAWN][a3.to] == -12);
 }
 
@@ -2405,17 +2405,18 @@ static void test_killer_search(void)
     assert(success && result.score == -500);
     expect_move(result, "h8g8");
 
-    /* Improving alpha alone is not a beta cutoff. */
+    /* A quiet move that raises alpha also becomes a killer in a full window. */
     set_start_position(&position);
     clear_move_hints(&hints);
     stats.nodes = 0;
     success = negamax(&position, 1, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                       -1, NULL, NULL, &hints, &stats, &result);
     assert(success && stats.nodes == 20);
-    assert(hints.killers[0][0].from == -1);
+    expect_same_move(hints.killers[0][0], result.pv[0]);
     assert(hints.quiet_history[WHITE][result.pv[0].from][result.pv[0].to] == 0);
 
     /* Failure before a child result cannot invent a quiet cutoff. */
+    clear_move_hints(&hints);
     set_start_position(&position);
     stats.nodes = ULLONG_MAX;
     success = negamax(&position, 1, 0, SCOUT_NODE, -1, 0, -1, NULL, NULL, &hints, &stats, &result);
@@ -2448,7 +2449,7 @@ static void test_countermoves(void)
     assert(hints.countermove[BLACK_PAWN][e4].from == -1);
     assert(hints.countermove[WHITE_KNIGHT][e4].from == -1);
     assert(hints.countermove[WHITE_PAWN][e4 + 1].from == -1);
-    hints.quiet_history[BLACK][alternative.from][alternative.to] = HISTORY_LIMIT;
+    hints.quiet_history[BLACK][alternative.from][alternative.to] = 127;
     assert(negamax(&position, 1, 3, PV_NODE, -INFINITE_SCORE, -5000,
                    e4, NULL, NULL, &hints, &stats, &result));
     expect_move(result, "h7h5");
@@ -2465,7 +2466,7 @@ static void test_countermoves(void)
 
 static void test_history_from_evaluation(void)
 {
-    int entry = 0;
+    signed char entry = 0;
     learn_from_evaluation(&entry, 79, -182);
     assert(entry == 25); /* First e4 visit at depth two in both engines. */
     learn_from_evaluation(&entry, 0, 300);
@@ -2517,15 +2518,20 @@ static void test_quiet_history(void)
     struct Position position;
     set_start_position(&position);
     struct Move pawn = legal_move_named(position, "e2e4");
-    update_quiet_history(&hints, WHITE, pawn, 1);
-    update_quiet_history(&hints, WHITE, pawn, 9);
-    assert(hints.quiet_history[WHITE][12][28] == 10);
+    signed char *entry = &hints.quiet_history[WHITE][12][28];
+    update_quiet_history(entry, 63);
+    assert(*entry == 0);
+    update_quiet_history(entry, 302);
+    assert(*entry == 4);
+    update_quiet_history(entry, 302);
+    assert(*entry == 8);
     assert(hints.quiet_history[BLACK][12][28] == 0);
-    for (int i = 0; i < HISTORY_LIMIT; i++)
-        update_quiet_history(&hints, WHITE, pawn, MAX_SEARCH_DEPTH * MAX_SEARCH_DEPTH);
-    assert(hints.quiet_history[WHITE][12][28] == HISTORY_LIMIT);
-    update_quiet_history(&hints, WHITE, pawn, 1);
-    assert(hints.quiet_history[WHITE][12][28] == HISTORY_LIMIT);
+    /* The two completed searches between nodes 36 and 57 both keep e4. */
+    *entry = 25;
+    record_quiet_results(&hints, &position, NULL, NULL, 2, pawn, NULL, 0);
+    assert(*entry == 28);
+    record_quiet_results(&hints, &position, NULL, NULL, 1, pawn, NULL, 0);
+    assert(*entry == 27);
     /* Clearing a new go resets every entry, including both colors. */
     hints.quiet_history[BLACK][63][0] = 17;
     clear_move_hints(&hints);
@@ -2539,22 +2545,22 @@ static void test_quiet_history(void)
     /* A cutoff at ply three helps at ply five, which has no killer yet. */
     struct SearchStats stats = { 0 };
     struct SearchResult result;
-    int success = negamax(&position, 1, 3, SCOUT_NODE, -1, 0, -1, &pawn, NULL, &hints, &stats, &result);
-    assert(success && hints.quiet_history[WHITE][12][28] == 1);
+    int success = negamax(&position, 1, 3, PV_NODE, -201, -200, -1, &pawn, NULL, &hints, &stats, &result);
+    assert(success && hints.quiet_history[WHITE][12][28] == 4);
     assert(hints.killers[5][0].from == -1);
     stats.nodes = 0;
-    success = negamax(&position, 1, 5, SCOUT_NODE, -1, 0, -1, NULL, NULL, &hints, &stats, &result);
-    assert(success && stats.nodes == 1 && hints.quiet_history[WHITE][12][28] == 2);
+    success = negamax(&position, 1, 5, PV_NODE, -201, -200, -1, NULL, NULL, &hints, &stats, &result);
+    assert(success && stats.nodes == 1 && hints.quiet_history[WHITE][12][28] == 8);
     expect_move(result, "e2e4");
 
     /* Black's own table is used when Black moves. */
     position.side_to_move = BLACK;
     pawn = legal_move_named(position, "e7e5");
-    update_quiet_history(&hints, BLACK, pawn, 4);
+    hints.quiet_history[BLACK][pawn.from][pawn.to] = 4;
     assert(hints.quiet_history[WHITE][52][36] == 0);
     stats.nodes = 0;
     success = negamax(&position, 1, 0, SCOUT_NODE, -1, 0, -1, NULL, NULL, &hints, &stats, &result);
-    assert(success && stats.nodes == 1 && hints.quiet_history[BLACK][52][36] == 5);
+    assert(success && stats.nodes == 1 && hints.quiet_history[BLACK][52][36] == 3);
     expect_move(result, "e7e5");
 
     /* History scores affect only the quiet suffix, with stable ties.
@@ -2565,10 +2571,10 @@ static void test_quiet_history(void)
     struct Move tie_a = legal_move_named(position, "a1b1");
     struct Move tie_b = legal_move_named(position, "a1a2");
     clear_move_hints(&hints);
-    hints.quiet_history[WHITE][best_quiet.from][best_quiet.to] = HISTORY_LIMIT;
-    update_quiet_history(&hints, WHITE, tie_b, 4);
-    update_quiet_history(&hints, WHITE, tie_a, 4);
-    hints.quiet_history[WHITE][0][16] = HISTORY_LIMIT; /* Illegal a1a3. */
+    hints.quiet_history[WHITE][best_quiet.from][best_quiet.to] = 127;
+    hints.quiet_history[WHITE][tie_b.from][tie_b.to] = 4;
+    hints.quiet_history[WHITE][tie_a.from][tie_a.to] = 4;
+    hints.quiet_history[WHITE][0][16] = 127; /* Illegal a1a3. */
     struct Move *moves = malloc(MAX_MOVES * sizeof(struct Move));
     assert(moves != NULL);
     int count = generate_moves(&position, moves);
@@ -2607,8 +2613,8 @@ static void test_quiet_history(void)
     struct Move castle = legal_move_named(position, "e1c1");
     clear_move_hints(&hints);
     stats.nodes = 0;
-    success = negamax(&position, 1, 0, SCOUT_NODE, -1, 0, -1, &castle, NULL, &hints, &stats, &result);
-    assert(success && stats.nodes == 1 && hints.quiet_history[WHITE][4][0] == 1);
+    success = negamax(&position, 1, 0, SCOUT_NODE, -201, -200, -1, &castle, NULL, &hints, &stats, &result);
+    assert(success && stats.nodes == 1 && hints.quiet_history[WHITE][4][0] == 4);
     check_pv(position, result, 0);
 }
 
@@ -2628,40 +2634,22 @@ static void test_history_penalties(void)
     struct Position position;
     set_start_position(&position);
     struct Move pawn = legal_move_named(position, "e2e4");
-    update_quiet_history(&hints, WHITE, pawn, 9);
-    update_quiet_history(&hints, WHITE, pawn, -4);
-    assert(hints.quiet_history[WHITE][12][28] == 5);
-    for (int i = 0; i < HISTORY_LIMIT; i++)
-        update_quiet_history(&hints, WHITE, pawn, -MAX_SEARCH_DEPTH * MAX_SEARCH_DEPTH);
-    assert(hints.quiet_history[WHITE][12][28] == -HISTORY_LIMIT);
-    update_quiet_history(&hints, WHITE, pawn, -1);
-    assert(hints.quiet_history[WHITE][12][28] == -HISTORY_LIMIT);
-    update_quiet_history(&hints, WHITE, pawn, 1);
-    assert(hints.quiet_history[WHITE][12][28] == -HISTORY_LIMIT + 2);
-    hints.quiet_history[WHITE][12][28] = HISTORY_LIMIT;
-    update_quiet_history(&hints, WHITE, pawn, -1);
-    assert(hints.quiet_history[WHITE][12][28] == HISTORY_LIMIT - 2);
-
-    /* At half the limit, matching evidence adds half the usual credit.
-       Opposing evidence removes old credit and adds the new penalty. */
-    hints.quiet_history[WHITE][12][28] = 5000;
-    update_quiet_history(&hints, WHITE, pawn, 16);
-    assert(hints.quiet_history[WHITE][12][28] == 5008);
-    update_quiet_history(&hints, WHITE, pawn, -16);
-    assert(hints.quiet_history[WHITE][12][28] == 4984);
-    hints.quiet_history[WHITE][12][28] = -5000;
-    update_quiet_history(&hints, WHITE, pawn, -16);
-    assert(hints.quiet_history[WHITE][12][28] == -5008);
-    update_quiet_history(&hints, WHITE, pawn, 16);
-    assert(hints.quiet_history[WHITE][12][28] == -4984);
+    /* At depth two, a failed quiet costs 634 units. A positive old
+       score loses more than a negative old score gains in magnitude. */
+    signed char entry = 50;
+    update_quiet_history(&entry, -634);
+    assert(entry == 35);
+    entry = -50;
+    update_quiet_history(&entry, -634);
+    assert(entry == -55);
 
     /* Negative scores sort after untried zero-score moves, with stable ties. */
     clear_move_hints(&hints);
     struct Move a = legal_move_named(position, "b1a3");
     struct Move b = legal_move_named(position, "b1c3");
-    update_quiet_history(&hints, WHITE, a, -4);
-    update_quiet_history(&hints, WHITE, b, -4);
-    update_quiet_history(&hints, WHITE, pawn, 1);
+    hints.quiet_history[WHITE][a.from][a.to] = -4;
+    hints.quiet_history[WHITE][b.from][b.to] = -4;
+    hints.quiet_history[WHITE][pawn.from][pawn.to] = 1;
     struct Move *moves = malloc(MAX_MOVES * sizeof(struct Move));
     assert(moves != NULL);
     int count = generate_moves(&position, moves);
@@ -2696,24 +2684,23 @@ static void test_history_penalties(void)
             for (int to = 0; to < 64; to++) {
                 int expected = 0;
                 if (color == WHITE && from == 0 && (to == 1 || to == 8))
-                    expected = -1;
-                if (color == WHITE && from == 3 && to == 1)
-                    expected = 1;
+                    expected = -2;
                 assert(hints.quiet_history[color][from][to] == expected);
             }
         }
     }
 
-    /* Without a cutoff, even losing alternatives receive no penalty. */
+    /* A quiet improvement inside the window also trains failed alternatives. */
     clear_move_hints(&hints);
     stats.nodes = 0;
     success = negamax(&position, 1, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                       -1, &preferred, NULL, &hints, &stats, &result);
     assert(success && result.score == 300);
-    expect_empty_quiet_history(&hints);
+    expect_move(result, "d1b1");
+    assert(hints.quiet_history[WHITE][3][2] == -2); /* Qc1 tied the best. */
 
     /* Start alpha just below beta so the earlier moves cannot raise it
-       and shorten the search. At depth two the alternatives lose four points each.
+       and shorten the search. At depth two the alternatives lose nine points each.
        Black may learn its own replies, but cannot change White's entries. */
     clear_move_hints(&hints);
     stats.nodes = 0;
@@ -2723,8 +2710,8 @@ static void test_history_penalties(void)
                       -1, &preferred, NULL, &hints, &stats, &result);
     assert(success && result.score == 300);
     expect_move(result, "d1b1");
-    assert(hints.quiet_history[WHITE][0][1] == -4);
-    assert(hints.quiet_history[WHITE][0][8] == -4);
+    assert(hints.quiet_history[WHITE][0][1] == -9);
+    assert(hints.quiet_history[WHITE][0][8] == -9);
     assert(hints.quiet_history[WHITE][0][9] == 0);
     assert(hints.quiet_history[WHITE][3][1] == 4);
     assert(hints.quiet_history[WHITE][3][2] == 0); /* Unsearched Qc1. */

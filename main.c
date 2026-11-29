@@ -145,13 +145,12 @@ struct ReplyHistory {
 struct MoveHints {
     struct ReplyHistory continuation[PIECE_COUNT][64]; /* Previous mover and destination. */
     struct ReplyHistory *replies_at_ply[MAX_SEARCH_PLY + 1];
-    struct Move killers[MAX_SEARCH_PLY][2]; /* Newest quiet cutoff first. */
+    struct Move killers[MAX_SEARCH_PLY][2]; /* Most recent quiet best moves at this ply. */
     struct Move countermove[PIECE_COUNT][64]; /* Previous piece and destination. */
-    int quiet_history[2][64][64]; /* Color, starting square, destination. */
-    int *history_for_eval[MAX_SEARCH_PLY]; /* Entry the child can update after this move. */
+    signed char quiet_history[2][64][64]; /* Color, starting square, destination. */
+    signed char *history_for_eval[MAX_SEARCH_PLY]; /* Entry the child can update after this move. */
     int capture_history[PIECE_COUNT][64][WHITE_KING + 1]; /* Mover, destination, victim type. */
 };
-enum { HISTORY_LIMIT = 10000 };
 
 static void remember_position(struct PositionHistory *history, const struct Position *position)
 {
@@ -1489,7 +1488,7 @@ static int evasion_score(const struct Position *position, struct Move move,
 {
     int victim = position->board[move.to];
     if (victim != EMPTY || move.en_passant_capture_square != -1) {
-        int capture_base = HISTORY_LIMIT + 2 * 127 + WHITE_KING + 1;
+        int capture_base = 127 + 2 * 127 + WHITE_KING + 1;
         return capture_base + exchange_price(victim) - piece_type(position->board[move.from]);
     }
     return quiet_move_score(position, move, hints, replies, NULL);
@@ -1610,28 +1609,19 @@ static void clear_move_hints(struct MoveHints *hints)
     }
 }
 
-static void update_quiet_history(struct MoveHints *hints, int color, struct Move move, int change)
+/* Both evaluation feedback and completed searches use 64 units per point. */
+static void update_quiet_history(signed char *entry, int change)
 {
-    int to = history_destination(move);
-    int old_score = hints->quiet_history[color][move.from][to];
-    /* Each update forgets a fraction of the old score. The largest
-       product is 10000 * 16, so use long for the multiplication. */
-    int decay = (long)old_score * abs(change) / HISTORY_LIMIT;
-    int score = old_score - decay + change;
-    if (score > HISTORY_LIMIT)
-        score = HISTORY_LIMIT;
-    if (score < -HISTORY_LIMIT)
-        score = -HISTORY_LIMIT;
-    hints->quiet_history[color][move.from][to] = score;
+    int scaled = 64 * *entry;
+    int decay = scaled * abs(change) / 7183;
+    *entry = (signed char)clamp_score((scaled + change - decay) / 64, -128, 127);
 }
 
-static void learn_from_evaluation(int *entry, int before, int after)
+static void learn_from_evaluation(signed char *entry, int before, int after)
 {
     /* After the move the opponent is evaluating, so the mover sees -after. */
     int bonus = clamp_score(16 * (-after - before), -2000, 2000);
-    int scaled = 64 * *entry;
-    int decay = scaled * abs(bonus) / 7183;
-    *entry = clamp_score((scaled + bonus - decay) / 64, -128, 127);
+    update_quiet_history(entry, bonus);
 }
 
 static void update_capture_history(struct MoveHints *hints, const struct Position *position,
@@ -1700,16 +1690,25 @@ static void teach_reply(struct ReplyHistory *replies, struct ReplyHistory *two_p
         update_reply_history(two_plies_back, position, move, change * 1003 / 1024);
 }
 
-static void record_quiet_reply(struct ReplyHistory *replies, struct ReplyHistory *two_plies_back,
-                               const struct Position *position,
-                               int bonus_depth, struct Move best, struct Move failed[], int count)
+static void record_quiet_results(struct MoveHints *hints, const struct Position *position,
+                                 struct ReplyHistory *replies, struct ReplyHistory *two_plies_back,
+                                 int depth, struct Move best, struct Move failed[], int count)
 {
-    int bonus = history_bonus(bonus_depth);
-    int malus = history_penalty(bonus_depth);
-    teach_reply(replies, two_plies_back, position, best, bonus * 873 / 1024);
+    int color = position->side_to_move;
+    int bonus = history_bonus(depth) * 873 / 1024;
+    update_quiet_history(&hints->quiet_history[color][best.from][history_destination(best)], bonus);
+    if (replies != NULL)
+        teach_reply(replies, two_plies_back, position, best, bonus);
+
+    int penalty = history_penalty(depth);
     for (int i = 0; i < count; i++) {
-        if (is_quiet_move(position, failed[i]))
-            teach_reply(replies, two_plies_back, position, failed[i], -malus * 1189 / 1024);
+        struct Move move = failed[i];
+        if (!is_quiet_move(position, move))
+            continue;
+        update_quiet_history(&hints->quiet_history[color][move.from][history_destination(move)],
+                             -penalty * 1185 / 1024);
+        if (replies != NULL)
+            teach_reply(replies, two_plies_back, position, move, -penalty * 1189 / 1024);
     }
 }
 
@@ -2782,7 +2781,6 @@ static int negamax(const struct Position *position, int depth, int ply, int node
        tried. An improving move is never added to the list of failures. */
     struct Move failed_moves[32];
     int failed_count = 0;
-    int searched_count = 0;
     for (int i = 0; i < count; i++) {
         /* An earlier move may have changed the depth for this sibling. */
         int move_limit = 3 + depth * depth;
@@ -2829,7 +2827,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         stats->move_number_at_ply[ply] = i + 1;
         int main_history = 0;
         if (hints != NULL) {
-            int *move_history = &hints->quiet_history[position->side_to_move][moves[i].from][to];
+            signed char *move_history = &hints->quiet_history[position->side_to_move][moves[i].from][to];
             main_history = *move_history;
             hints->history_for_eval[ply] = NULL;
             if (!in_check && position->board[moves[i].to] == EMPTY
@@ -2928,22 +2926,8 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         if (alpha >= beta) {
             if (stats->cutoffs_at_ply[ply] < 254)
                 stats->cutoffs_at_ply[ply] += preferred == NULL ? 2 : 1;
-            if (hints != NULL && is_quiet_move(position, moves[i])) {
-                remember_killer(hints, ply, moves[i]);
-                if (countermove != NULL)
-                    *countermove = moves[i];
-                int bonus = depth * depth;
-                update_quiet_history(hints, position->side_to_move, moves[i], bonus);
-                for (int j = 0; j < searched_count; j++) {
-                    if (is_quiet_move(position, moves[j]))
-                        update_quiet_history(hints, position->side_to_move, moves[j], -bonus);
-                }
-            }
             break;
         }
-        /* Keep only played alternatives in the prefix used for penalties.
-           A history-pruned candidate supplies no evidence about its score. */
-        moves[searched_count++] = moves[i];
     }
     const struct Move *best_move = NULL;
     if (alpha > starting_alpha)
@@ -2974,10 +2958,13 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     if (hints != NULL && alpha > starting_alpha) {
         struct Move best = result->pv[0];
         record_capture_results(hints, position, depth, best, failed_moves, failed_count);
-        if (replies != NULL && is_quiet_move(position, best)) {
+        if (is_quiet_move(position, best)) {
+            remember_killer(hints, ply, best);
+            if (countermove != NULL)
+                *countermove = best;
             int bonus_depth = depth + (result->score > beta + 140);
-            record_quiet_reply(replies, two_plies_back, position, bonus_depth, best,
-                               failed_moves, failed_count);
+            record_quiet_results(hints, position, replies, two_plies_back, bonus_depth, best,
+                                 failed_moves, failed_count);
         }
     }
     free(moves);
