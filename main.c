@@ -1415,24 +1415,35 @@ static int capture_score(const struct Position *position, struct Move move,
     return (7 * exchange_price(victim) + history) / 16;
 }
 
+/* Outside check the picker generates queen promotions with captures.
+   Rook, bishop and knight promotions join the quiet stage, even on a capture. */
+static int in_capture_stage(const struct Position *position, struct Move move)
+{
+    if (move.promotion != EMPTY)
+        return piece_type(move.promotion) == WHITE_QUEEN;
+    return position->board[move.to] != EMPTY || move.en_passant_capture_square != -1;
+}
+
 static int has_higher_priority(const struct Position *position, struct Move a, struct Move b,
                                const struct MoveHints *hints)
 {
-    int gain_a = move_priority(position, a);
-    int gain_b = move_priority(position, b);
-    if (hints != NULL && gain_a > 0 && gain_b > 0) {
+    int capture_a = in_capture_stage(position, a);
+    int capture_b = in_capture_stage(position, b);
+    if (capture_a != capture_b)
+        return capture_a;
+    if (!capture_a)
+        return 0;
+    if (hints != NULL) {
         int score_a = capture_score(position, a, hints);
         int score_b = capture_score(position, b, hints);
         if (score_a != score_b)
             return score_a > score_b;
     }
+    int gain_a = move_priority(position, a);
+    int gain_b = move_priority(position, b);
     if (gain_a != gain_b)
         return gain_a > gain_b;
 
-    /* Keep quiet moves in their original order. Equal-gain promotions
-       without a capture also tie: their moving pieces are both pawns. */
-    if (gain_a == 0)
-        return 0;
     return attacker_value(position->board[a.from]) < attacker_value(position->board[b.from]);
 }
 
@@ -1536,7 +1547,7 @@ static int first_ordinary_quiet(const struct Position *position, const struct Mo
                                 int ply, const struct Move *countermove)
 {
     for (int i = 0; i < count; i++) {
-        if (!is_quiet_move(position, moves[i]))
+        if (in_capture_stage(position, moves[i]))
             continue;
         if (preferred != NULL && same_move(moves[i], *preferred))
             continue;
@@ -1551,13 +1562,13 @@ static int first_ordinary_quiet(const struct Position *position, const struct Mo
 }
 
 /* Keep every move through the current candidate. Later hints and deferred
-   captures or promotions still get their turn in the original order. */
+   capture-stage moves still get their turn in the original order. */
 static int skip_later_quiets(const struct Position *position, struct Move moves[], int count,
                              int current, int ordinary_start)
 {
     int keep = current + 1;
     for (int i = keep; i < count; i++) {
-        if (i < ordinary_start || !is_quiet_move(position, moves[i]))
+        if (i < ordinary_start || in_capture_stage(position, moves[i]))
             moves[keep++] = moves[i];
     }
     return keep;
@@ -1571,7 +1582,7 @@ static void defer_losing_captures(const struct Position *position, struct Move m
     int early_count = 0;
     for (int i = 0; i < count; i++) {
         struct Move move = moves[i];
-        if (!is_quiet_move(position, move)) {
+        if (in_capture_stage(position, move)) {
             int allowance = capture_score(position, move, hints);
             if (!exchange_reaches(position, move, -allowance))
                 continue;
@@ -1815,14 +1826,13 @@ static int ordinary_quiet_score(const struct Position *position, struct Move mov
 
 static int earlier_generated_move(const struct Position *position, struct Move a, struct Move b);
 
-/* Sort only the quiet suffix, after material ordering has separated it
-   from captures and promotions. Use the board before any candidate moves. */
+/* Score the quiet stage, including underpromotions, on the current board. */
 static void order_quiet_moves(const struct Position *position, struct Move moves[], int count,
                               const struct MoveHints *hints, const struct ReplyHistory *replies,
                               const struct ReplyHistory *two_plies_back)
 {
     int first_quiet = 0;
-    while (first_quiet < count && !is_quiet_move(position, moves[first_quiet]))
+    while (first_quiet < count && in_capture_stage(position, moves[first_quiet]))
         first_quiet++;
     if (count - first_quiet < 2)
         return;
@@ -1847,13 +1857,12 @@ static void order_quiet_moves(const struct Position *position, struct Move moves
     }
 }
 
-/* Material ordering has placed every capture and promotion before the
-   quiet moves. Look for each remembered reply only among legal quiet moves. */
+/* Look for remembered replies among the legal moves in the quiet stage. */
 static void order_quiet_replies(const struct Position *position, struct Move moves[], int count,
                                 const struct Move killers[2], const struct Move *countermove)
 {
     int first_quiet = 0;
-    while (first_quiet < count && !is_quiet_move(position, moves[first_quiet]))
+    while (first_quiet < count && in_capture_stage(position, moves[first_quiet]))
         first_quiet++;
     if (first_quiet == count)
         return;
@@ -2395,9 +2404,7 @@ static int generate_quiescence_moves(const struct Position *position, struct Mov
     int captures = 0;
     for (int i = 0; i < count; i++) {
         struct Move move = moves[i];
-        if (is_quiet_move(position, move))
-            continue;
-        if (move.promotion != EMPTY && piece_type(move.promotion) != WHITE_QUEEN)
+        if (!in_capture_stage(position, move))
             continue;
         swap_moves(moves, captures, i);
         captures++;

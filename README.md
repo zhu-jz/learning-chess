@@ -4515,6 +4515,48 @@ and the Lesson 98 result both have **28 of 48 exact pairs**.
 The separate opening trace also checks the order of all 150 played moves
 at depth four. The comparison set measures the UCI results across positions.
 
+## Lesson 99 — When does search try an underpromotion?
+
+Put a white king on c6, a white pawn on c7, a black king on h7, and a
+black rook on b8. White can promote by pushing or capturing. On the
+depth-one retry, both engines now try the moves in this order.
+
+| Move-picker stage | White's candidates, in order |
+| --- | --- |
+| Preferred move | cxb8=Q |
+| Remaining capture-stage move | c8=Q |
+| Quiet stage, with tied history scores | cxb8=R, cxb8=B, cxb8=N, c8=R, c8=B, c8=N, Kc5, Kd5, Kd6, Kd7 |
+
+The reference groups promotions by the piece the pawn **becomes**.
+A queen promotion enters the capture stage even on an empty square.
+A rook, bishop, or knight promotion enters the quiet stage even when
+it takes a rook. Here the tied moves follow generation order. A better
+quiet-history score can bring the forward underpromotions ahead of the
+capturing ones. All promotions still count as tactical moves when the
+search records the result.
+
+`in_capture_stage` expresses that distinction in C. The main search
+uses it to order moves, defer losing captures, and skip later quiets.
+Quiescence uses it when collecting captures. A side in check uses its
+separate evasion list. In the position above, both engines choose
+**cxb8=Q**, score it at **+815 cp**, and visit **13 nodes** at depth one.
+Those three results already agreed in Lesson 98. The order in which the
+engines reach them now agrees too.
+
+### Why the promotion fixture still differs
+
+Remove the black rook and move the black king to a7. Both engines try
+c8=Q first. It stalemates Black. C checks for legal moves on arrival
+and scores the draw at zero. The reference enters quiescence outside
+check and uses its static evaluation, returning +1781 internal units
+from White's perspective. That difference occurs before either engine
+tries an underpromotion.
+
+At depth one C chooses **c8=R** in 12 nodes, while the reference
+chooses **c8=Q** in 11. The fixed comparison set still has **28 of 48**
+exact results. This position gives us a separate question to examine
+about how quiescence recognizes the end of a game.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

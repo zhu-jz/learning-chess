@@ -1840,6 +1840,45 @@ static void test_capture_ordering(void)
     expect_same_move(moves[0], pawn);
 }
 
+static void test_promotion_stages(void)
+{
+    /* White can advance on c8 or take the rook on b8. Both queen
+       promotions come first. The other six choices use quiet history. */
+    struct Position position = position_from_fen("1r6/2P4k/2K5/8/8/8/8/8", "w", "-");
+    const char *expected[] = {
+        "c7b8q", "c7c8q", "c7b8r", "c7b8b", "c7b8n", "c7c8r", "c7c8b", "c7c8n",
+        "c6c5", "c6d5", "c6d6", "c6d7"
+    };
+    struct Move *moves = malloc(MAX_MOVES * sizeof(struct Move));
+    assert(moves != NULL);
+    int count = generate_moves(&position, moves);
+    assert(count == (int)(sizeof expected / sizeof expected[0]));
+    clear_move_hints(&hints);
+    order_moves(&position, moves, count, &hints);
+    order_quiet_moves(&position, moves, count, &hints, NULL, NULL);
+    defer_losing_captures(&position, moves, count, &hints);
+    for (int i = 0; i < count; i++)
+        expect_same_move(moves[i], legal_move_named(position, expected[i]));
+    assert(!is_quiet_move(&position, moves[2])); /* cxb8=R is still a tactical move. */
+
+    /* A higher history score brings the forward underpromotions ahead
+       of the capturing ones. A negative capture score defers only c8=Q. */
+    int c7 = moves[1].from, c8 = moves[1].to;
+    hints.quiet_history[WHITE][c7][c8] = 1;
+    hints.capture_history[WHITE_PAWN][c8][EMPTY] = -32;
+    order_moves(&position, moves, count, &hints);
+    order_quiet_moves(&position, moves, count, &hints, NULL, NULL);
+    defer_losing_captures(&position, moves, count, &hints);
+    expect_same_move(moves[1], legal_move_named(position, "c7c8r"));
+    expect_same_move(moves[2], legal_move_named(position, "c7c8b"));
+    expect_same_move(moves[3], legal_move_named(position, "c7c8n"));
+    int first = first_ordinary_quiet(&position, moves, count, NULL, &hints, 0, NULL);
+    assert(first == 1);
+    assert(skip_later_quiets(&position, moves, count, first, first) == 3);
+    expect_same_move(moves[2], legal_move_named(position, "c7c8q"));
+    free(moves);
+}
+
 static void test_deferred_captures(void)
 {
     struct Position position = position_from_fen("7k/8/4p1p1/3r3p/2P5/8/8/K2Q4", "w", "-");
@@ -3137,6 +3176,7 @@ int main(void)
     test_depth_after_alpha_improves();
     test_mate_distance_pruning();
     test_capture_ordering();
+    test_promotion_stages();
     test_deferred_captures();
     test_quiet_move_limit();
     test_reply_history_pruning();
