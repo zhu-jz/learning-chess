@@ -2097,12 +2097,9 @@ static int reverse_futility_margin(int depth, int improving, int opponent_worsen
 }
 
 /* A scout asks whether this position can reach beta. */
-static int scout_table_cutoff(struct SearchTable *table, const struct Position *position,
-                              int depth, int ply, int beta, int *score)
+static int scout_table_bound(const struct TranspositionEntry *entry, const struct Position *position,
+                             int depth, int ply, int beta, int *score)
 {
-    if (position->halfmove_clock >= 90)
-        return 0;
-    struct TranspositionEntry *entry = find_table_entry(table, position);
     if (entry == NULL || entry->bound == BOUND_NONE || entry->depth < depth)
         return 0;
     int value = score_from_table(entry->score, ply, position->halfmove_clock);
@@ -2115,6 +2112,29 @@ static int scout_table_cutoff(struct SearchTable *table, const struct Position *
         return 0;
     *score = value;
     return 1;
+}
+
+static void learn_from_table_move(const struct Position *position, struct Move move,
+                                  int depth, int ply, int previous_to, struct MoveHints *hints,
+                                  const struct SearchStats *stats)
+{
+    if (is_quiet_move(position, move)) {
+        int bonus = history_bonus(depth) * 1124 / 1024;
+        int to = history_destination(move);
+        remember_killer(hints, ply, move);
+        if (previous_to >= 0)
+            hints->countermove[position->board[previous_to]][previous_to] = move;
+        update_quiet_history(&hints->quiet_history[position->side_to_move][move.from][to], bonus);
+        update_earlier_replies(hints, position->board[move.from], to, ply,
+                               stats->in_check_at_ply[ply], bonus);
+    }
+    /* Even a saved capture can refute one of the parent's first two moves. */
+    if (previous_to >= 0 && stats->move_number_at_ply[ply - 1] <= 2
+        && hints->noncapture_history[ply - 1] != NULL) {
+        int penalty = history_penalty(depth) * 1840 / 1024;
+        update_earlier_replies(hints, position->board[previous_to], previous_to,
+                               ply - 1, stats->in_check_at_ply[ply - 1], -penalty);
+    }
 }
 
 static void save_search_result(struct SearchTable *table, const struct Position *position,
@@ -2615,7 +2635,11 @@ static int negamax(const struct Position *position, int depth, int ply, int node
 
     const struct TranspositionEntry *entry = find_table_entry(stats->table, position);
     int main_search = depth > 0;
+    int in_check = is_in_check(position, position->side_to_move);
+    stats->in_check_at_ply[ply] = in_check;
     if (main_search) {
+        if (hints != NULL && previous_to < 0)
+            hints->replies_at_ply[ply] = NULL;
         if (ply == 0 || stats->root_window == 0)
             stats->root_window = beta - alpha;
         /* Siblings share a cutoff count. Start a fresh count for the
@@ -2624,15 +2648,21 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         stats->move_number_at_ply[ply] = 0;
         stats->pv_at_ply[ply] = node_type == PV_NODE || (entry != NULL && entry->pv);
         stats->pv_at_ply[ply + 1] = 0;
-        if (ply > 0 && node_type != PV_NODE && beta == alpha + 1 && stats->table != NULL
-            && scout_table_cutoff(stats->table, position, depth, ply, beta, &result->score)) {
-            free(moves);
-            return 1;
+        int table_score;
+        if (ply > 0 && node_type != PV_NODE && beta == alpha + 1
+            && scout_table_bound(entry, position, depth, ply, beta, &table_score)) {
+            if (hints != NULL && table_score >= beta && entry->move.from >= 0)
+                learn_from_table_move(position, entry->move, depth, ply, previous_to, hints, stats);
+            /* Near the fifty-move draw the bound can still teach history,
+               but we search the position before returning a score. */
+            if (position->halfmove_clock < 90) {
+                result->score = table_score;
+                free(moves);
+                return 1;
+            }
         }
     }
 
-    int in_check = is_in_check(position, position->side_to_move);
-    stats->in_check_at_ply[ply] = in_check;
     /* The root driver chooses its own first move. Below the root a
        matching table move can guide ordering at any saved depth. */
     struct Move preferred_from_table;
@@ -2776,18 +2806,12 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     struct ReplyHistory *replies = NULL;
     struct ReplyHistory *two_plies_back = NULL;
     struct ReplyHistory *four_plies_back = NULL;
-    if (hints != NULL) {
-        /* Each child inherits the row for the move that reached it.
-           A fresh path has no incoming move, even if the slot was used before. */
-        if (previous_to < 0)
-            hints->replies_at_ply[ply] = NULL;
-        else {
-            replies = hints->replies_at_ply[ply];
-            if (ply >= 2)
-                two_plies_back = hints->replies_at_ply[ply - 1];
-            if (ply >= 4)
-                four_plies_back = hints->replies_at_ply[ply - 3];
-        }
+    if (hints != NULL && previous_to >= 0) {
+        replies = hints->replies_at_ply[ply];
+        if (ply >= 2)
+            two_plies_back = hints->replies_at_ply[ply - 1];
+        if (ply >= 4)
+            four_plies_back = hints->replies_at_ply[ply - 3];
     }
     if (in_check) {
         order_evasions(position, moves, count, hints, replies);

@@ -1168,6 +1168,67 @@ static void test_scout_table_cutoff(void)
     }
 }
 
+static void test_table_move_history(void)
+{
+    /* White can slide the rook to c1 or take the black rook on g1. Seed the
+       two continuation rows as if Black had just played ...Rg1 after Ka1. */
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4r1", "w", "-");
+    struct Move quiet = legal_move_named(position, "b1c1");
+    struct Move capture = legal_move_named(position, "b1g1");
+    struct {
+        const struct Move *move;
+        int score, previous_number, previous_capture, clock;
+        int quiet_points, previous_points;
+    } cases[] = {
+        { &quiet,   500, 1, 0,  0, 6, -7 },
+        { &capture, 500, 2, 0,  0, 0, -7 },
+        { &quiet,   500, 3, 0,  0, 6,  0 },
+        { &quiet,   500, 1, 1,  0, 6,  0 },
+        { NULL,     500, 1, 0,  0, 0,  0 },
+        { &quiet,   499, 1, 0,  0, 0,  0 },
+        { &quiet,   500, 2, 0, 90, 6, -7 },
+    };
+    static struct SearchTable table;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        clear_move_hints(&hints);
+        struct ReplyHistory *after_black = &hints.continuation[BLACK_ROOK][6];
+        struct ReplyHistory *after_white = &hints.continuation[WHITE_KING][0];
+        hints.replies_at_ply[2] = after_black;
+        hints.replies_at_ply[1] = after_white;
+        if (!cases[i].previous_capture)
+            hints.noncapture_history[1] = &hints.quiet_history[BLACK][14][6];
+        position.halfmove_clock = cases[i].clock;
+        table.position_count = table.next_position = 0;
+        save_search_result(&table, &position, 0, cases[i].score, 2, 2, BOUND_EXACT, 0, cases[i].move);
+        struct SearchStats stats = { 0 };
+        stats.table = &table;
+        stats.move_number_at_ply[1] = cases[i].previous_number;
+        /* At clock 90 the search must try a move. Stop there so we can
+           inspect just the history changes made by the table hit. */
+        if (cases[i].clock == 90)
+            stats.nodes = ULLONG_MAX;
+        struct SearchResult result;
+        int success = negamax(&position, 2, 2, SCOUT_NODE, 499, 500, 6, NULL,
+                              NULL, &hints, &stats, &result);
+        if (cases[i].clock == 90)
+            assert(!success);
+        else
+            assert(success && result.score == cases[i].score && stats.nodes == 0);
+        assert(hints.quiet_history[WHITE][quiet.from][quiet.to] == cases[i].quiet_points);
+        assert(after_white->score[BLACK_ROOK][6] == cases[i].previous_points);
+        assert(hints.quiet_history[BLACK][14][6] == 0);
+        if (cases[i].quiet_points) {
+            expect_same_move(hints.killers[2][0], quiet);
+            expect_same_move(hints.countermove[BLACK_ROOK][6], quiet);
+            assert(after_black->score[WHITE_ROOK][quiet.to] == 2);
+        } else {
+            assert(hints.killers[2][0].from == -1);
+            assert(hints.countermove[BLACK_ROOK][6].from == -1);
+            assert(after_black->score[WHITE_ROOK][quiet.to] == 0);
+        }
+    }
+}
+
 static void test_razoring(void)
 {
     /* White has only king moves and the material evaluation is -900. */
@@ -3066,6 +3127,7 @@ int main(void)
     test_saved_static_eval();
     test_transposition_entry();
     test_scout_table_cutoff();
+    test_table_move_history();
     test_razoring();
     test_reverse_futility();
     test_null_move_pruning();

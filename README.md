@@ -4458,6 +4458,63 @@ From the starting position, the fixed-depth comparison still matches all
 In the Ke6/Qb4 versus Kh8 ending, C still chooses Qb8 in 261 nodes,
 while the reference finds mate in two with Kf7 in 270.
 
+## Lesson 98 — What can a saved move teach without being played again?
+
+A scout asks whether the side to move can reach beta. Suppose White
+needs 500 and a sufficiently deep table entry already gives a lower
+bound of 500 with the quiet move Rc1. White can answer the question
+without playing Rc1. The reference also remembers *how* White reached
+that bound.
+
+In the focused test, White asks this question at depth two after …Rg1.
+The bonus for the saved quiet move is `355 × 1124 / 1024 = 389` units.
+Starting from zero, Rc1 gains six main-history points and two points in
+the continuation row for replies to …Rg1. It also becomes a killer and
+the countermove to …Rg1. The scout returns 500 after searching zero moves.
+
+There is a second update when the previous move took no piece and was
+one of its parent's first two candidates. Its continuation histories
+receive a penalty. In the same test, the entry for …Rg1 after Ka1 drops
+from zero to −7. A saved capture such as Rxg1 can trigger this penalty
+too. A bound below beta or an entry with no move supplies no move to
+learn from.
+
+The halfmove clock separates two decisions. At 89 a qualifying bound
+can end the scout immediately. At 90 the engine still applies the
+history updates, then searches on because the fifty-move draw is near.
+
+In the Ke6/Qb4 versus Kh8 ending, both engines reuse a saved …Kh7 at
+depth one. Its bonus is −36 units. At C's node 243 the entry rounds
+back to −13. At the reference's node 269 it rounds back to −5. The
+update rule agrees even though the earlier search histories differ.
+
+### Fixed-depth comparison set
+
+`tests/compare_fixed_depth.py` runs the same 12 positions at depths one
+through four. Each position and depth gets a fresh process for each engine.
+The reference uses one worker and a 1 MiB hash table. Both engines receive
+the same UCI position command, including the played moves in the repetition
+case. An exact pair requires the same best move, score type and value,
+principal variation, and reported node count.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe
+```
+
+Each differing cell names the fields that disagree. Add `--strict` to
+return a failing exit status if any pair differs. The Lesson 97 baseline
+and the Lesson 98 result both have **28 of 48 exact pairs**.
+
+| Positions | Depths matching at Lesson 98 |
+| --- | --- |
+| Starting position, knight repetition, en passant, check evasion, pawn ending, fifty-move boundary | 1, 2, 3, 4 |
+| King's knight opening | 1, 2 |
+| Castling rights, queen mate in two | 1 |
+| King's Gambit, queen recapture, promotion | None yet |
+
+The separate opening trace also checks the order of all 150 played moves
+at depth four. The comparison set measures the UCI results across positions.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
