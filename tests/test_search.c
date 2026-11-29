@@ -449,6 +449,45 @@ static void test_principal_variation_search(void)
     }
 }
 
+static void test_late_move_scout(void)
+{
+    /* At depth four the usual child depth is three. A narrow window and
+       a late move can leave one ply. A favorable adjustment can also add one. */
+    assert(late_scout_depth(4, 6, 1, 1, 40, 0, 0) == 1);
+    assert(late_scout_depth(4, 6, 1, 40, 40, 0, 0) == 2);
+    assert(late_scout_depth(4, 6, 1, 40, 40, -3072, 0) == 4);
+    /* With a best score of 100 and two plies planned, the strict
+       thresholds for changing the retry depth are 102 and 146. */
+    assert(late_retry_depth(2, 101, 100) == 1);
+    assert(late_retry_depth(2, 102, 100) == 2);
+    assert(late_retry_depth(2, 146, 100) == 2);
+    assert(late_retry_depth(2, 147, 100) == 3);
+
+    /* White is a pawn down. Seed two bounds so the first move a3 returns
+       -50 and the one-ply scout for a4 returns +1 against alpha zero.
+       Its three-ply retry searches the board and gives White -100. */
+    struct Position position = position_from_fen("7k/6pp/8/8/8/8/P7/K7", "w", "-");
+    struct Move first = legal_move_named(position, "a2a3");
+    struct Move late = legal_move_named(position, "a2a4");
+    struct Position a3 = position, a4 = position;
+    assert(apply_move(&a3, first) && apply_move(&a4, late));
+    static struct SearchTable table;
+    save_search_result(&table, &a3, 100, 50, 3, 2, BOUND_LOWER, 0, NULL);
+    save_search_result(&table, &a4, 100, -1, 1, 2, BOUND_UPPER, 0, NULL);
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    clear_move_hints(&hints);
+    int h8 = 63;
+    struct ReplyHistory *after_king = &hints.continuation[BLACK_KING][h8];
+    hints.replies_at_ply[1] = after_king;
+    struct SearchResult result;
+    assert(negamax(&position, 3, 1, CUT_NODE, 0, 1, h8, &first, NULL, &hints, &stats, &result));
+    assert(result.score == -50 && stats.nodes == 13);
+    struct TranspositionEntry *entry = find_table_entry(&table, &a4);
+    assert(entry != NULL && entry->depth == 3 && entry->score == 100);
+    assert(after_king->score[WHITE_PAWN][late.to] == -6);
+}
+
 static void test_root_scout_at_beta(void)
 {
     /* Try Ka2 first. Bxd5 exd5 then leaves White one pawn behind,
@@ -1354,7 +1393,7 @@ static void test_null_move_pruning(void)
     int pass_score;
     stats.static_eval_at_ply[2] = 400;
     stats.nodes = 0;
-    assert(search_after_pass(&position, 2, 2, 245, 400, &history, NULL, &stats, &pass_score));
+    assert(search_after_pass(&position, 2, 2, SCOUT_NODE, 245, 400, &history, NULL, &stats, &pass_score));
     assert(pass_score == -500 && stats.nodes > 0 && history.count == 1);
     stats.nodes = ULLONG_MAX;
     assert(!negamax(&position, 2, 2, SCOUT_NODE, 244, 245, last_square, &capture,
@@ -2754,7 +2793,7 @@ int main(void)
     stats.nodes = 0;
     stats.deepest_pv_ply = 0;
     int success = negamax(&position, 4, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE, -1, NULL, NULL, NULL, &stats, &result);
-    assert(success && result.pv_length == 4 && stats.nodes == 193);
+    assert(success && result.pv_length == 4 && stats.nodes == 159);
     check_pv(position, result, 0);
     stats.nodes = 0;
     stats.deepest_pv_ply = 0;
@@ -2861,6 +2900,7 @@ int main(void)
     test_selective_depth();
     test_principal_variation_search();
     test_root_scout_at_beta();
+    test_late_move_scout();
     test_first_root_cutoff();
     test_root_generation_order();
     test_aspiration_windows();

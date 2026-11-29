@@ -4262,6 +4262,44 @@ With White Ke6 and Qb4 against Black Kh8, the preceding lesson found
 Kf7 and mate in two at depth four. This version chooses Qb8 (+1058 cp,
 346 nodes). The reference still finds Kf7 (mate in two, 270 nodes).
 
+## Lesson 93 — When does a late move earn another search?
+
+Play `1.e4 e5 2.f4` and search to depth four. In the line starting with
+2...d6, Black's search asks whether White can reach
+−296. White has a one-point window from −297 to −296. The second move
+tried for White is b3. Both engines make the following decisions, with
+scores given from White's side in internal units.
+
+| Visit to b3 | Depth passed to Black | Result for White |
+| --- | ---: | --- |
+| First scout | 1 | −296 beats alpha by one point. |
+| Second scout | 3 | −410 falls below alpha. White keeps looking. |
+
+Why does a one-point improvement earn **three** plies when two were
+planned? The test compares the scout score with the best move actually
+searched. Before b3 that score was −409 in the reference and −399 in C.
+Both are well below alpha. With two plies planned, a gain of more than
+`42 + 2 × 2 = 46` over that best move earns an extra ply.
+
+The first scout depth depends on the current depth and the move's place
+in the list. The reference uses logarithms of both numbers, then adjusts
+for the window, node type, previous cutoffs and move history. In C,
+`late_scout_depth` does the arithmetic in units of 1/1024 of a ply.
+It divides by 1024, dropping the fractional part. The trial depth ranges
+from one ply to one beyond the planned child depth.
+
+Only a scout that started shorter than planned and beat alpha enters
+the retry decision. For a planned child depth of `d`, a score below
+`best + d` removes a ply. A score above `best + 42 + 2 × d` adds one.
+Equality at either boundary keeps `d`. If the revised depth has already
+been searched, no second scout is needed. Otherwise search visits the same
+child again with the same one-point window. A PV search can still follow
+under the rule from Lesson 91. The parent plays the move just once.
+
+In the Ke6/Qb4 versus Kh8 ending from Lesson 92, the C engine again
+finds Kf7 and reports mate in two at depth four. Both engines give the
+line Kf7 Kh7. C counts 413 nodes and the reference counts 270.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
@@ -4287,7 +4325,7 @@ The C source uses only the standard library. On a system with GCC available as
 
 ```sh
 mkdir -p build
-gcc -std=c11 -Wall -Wextra -Wpedantic -O0 -g main.c -o build/learning-chess
+gcc -std=c11 -Wall -Wextra -Wpedantic -O0 -g main.c -o build/learning-chess -lm
 ```
 
 ## Test
@@ -4310,7 +4348,7 @@ Also build and run the focused search checks with the same compiler:
 On other systems, use:
 
 ```sh
-gcc -std=c11 -Wall -Wextra -Wpedantic -O0 -g tests/test_search.c -o build/test-search
+gcc -std=c11 -Wall -Wextra -Wpedantic -O0 -g tests/test_search.c -o build/test-search -lm
 ./build/test-search
 ```
 

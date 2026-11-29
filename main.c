@@ -1,6 +1,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,6 +129,9 @@ struct SearchStats {
     struct CorrectionHistory *corrections; /* One history for each side to move. */
     int pv_at_ply[MAX_SEARCH_PLY + 1];
     int move_stat_at_ply[MAX_SEARCH_PLY]; /* History score of the move played here. */
+    int move_number_at_ply[MAX_SEARCH_PLY];
+    int cutoffs_at_ply[MAX_SEARCH_PLY + 2];
+    int root_window; /* Width at the start of this aspiration attempt. */
     int root_optimism;        /* Opposite sides use opposite signs. */
     int static_eval_at_ply[MAX_SEARCH_PLY]; /* Evaluations on the current path. */
     int root_average[64][64][WHITE_QUEEN + 1]; /* From, to, promotion type (EMPTY for none). */
@@ -1626,16 +1630,24 @@ static void update_capture_history(struct MoveHints *hints, const struct Positio
     hints->capture_history[mover][move.to][victim] = old + change - old * abs(change) / 10692;
 }
 
-/* The reference scales its bonuses and penalties separately. With our
-   maximum depth of four both depth formulas are in their linear range. */
+static int history_bonus(int depth)
+{
+    return depth >= 7 ? 2121 : 388 * depth - 421;
+}
+
+static int history_penalty(int depth)
+{
+    return depth >= 5 ? 1580 : 416 * depth - 284;
+}
+
 static void record_capture_results(struct MoveHints *hints, const struct Position *position,
                                    int depth, struct Move best, struct Move failed[], int count)
 {
     if (!is_quiet_move(position, best)) {
-        int bonus = (388 * depth - 421) * 839 / 1024;
+        int bonus = history_bonus(depth) * 839 / 1024;
         update_capture_history(hints, position, best, bonus);
     }
-    int penalty = (416 * depth - 284) * 1040 / 1024;
+    int penalty = history_penalty(depth) * 1040 / 1024;
     for (int i = 0; i < count; i++) {
         if (!is_quiet_move(position, failed[i]))
             update_capture_history(hints, position, failed[i], -penalty);
@@ -1679,12 +1691,24 @@ static void record_quiet_reply(struct ReplyHistory *replies, struct ReplyHistory
                                const struct Position *position,
                                int bonus_depth, struct Move best, struct Move failed[], int count)
 {
-    int bonus = 388 * bonus_depth - 421;
-    int malus = bonus_depth >= 5 ? 1580 : 416 * bonus_depth - 284;
+    int bonus = history_bonus(bonus_depth);
+    int malus = history_penalty(bonus_depth);
     teach_reply(replies, two_plies_back, position, best, bonus * 873 / 1024);
     for (int i = 0; i < count; i++) {
         if (is_quiet_move(position, failed[i]))
             teach_reply(replies, two_plies_back, position, failed[i], -malus * 1189 / 1024);
+    }
+}
+
+static void learn_from_late_scout(struct MoveHints *hints, const struct Position *position,
+                                  struct Move move, int ply, int in_check, int bonus)
+{
+    const int weights[] = { 949, 1003, 596, 1001, 122, 977 };
+    int rows = in_check ? 2 : 6;
+    for (int back = 0; back < rows && back <= ply; back++) {
+        struct ReplyHistory *row = hints->replies_at_ply[ply - back];
+        if (row != NULL)
+            update_reply_history(row, position, move, bonus * weights[back] / 1024);
     }
 }
 
@@ -1884,7 +1908,42 @@ static void save_quiescence_bound(struct SearchTable *table, const struct Positi
         table->bound_count++;
 }
 
-enum { SCOUT_NODE, PV_NODE };
+/* Both kinds of scout use a one-point window. A cut node is the side
+   expected to find a move that reaches beta. */
+enum { SCOUT_NODE, PV_NODE, CUT_NODE };
+
+static int opposite_scout(int node_type)
+{
+    return node_type == CUT_NODE ? SCOUT_NODE : CUT_NODE;
+}
+
+/* A reduction is measured in 1024ths of a ply. Round the two logarithms
+   separately, as in the reference's table indexed by depth and move number. */
+static int late_scout_depth(int depth, int move_number, int improving, int window,
+                            int root_window, int adjustment, int move_stat)
+{
+    int depth_weight = (int)(21.14 * log(depth));
+    int move_weight = (int)(21.14 * log(move_number));
+    int scale = depth_weight * move_weight;
+    int reduction = scale + 1239 - window * 795 / root_window;
+    if (!improving && scale > 1341)
+        reduction += 1135;
+    reduction += adjustment;
+    int divisor = depth > 7 && depth < 19 ? 15000 : 10500;
+    reduction -= (move_stat / divisor) * 1024;
+    return clamp_score(depth - 1 - reduction / 1024, 1, depth);
+}
+
+/* A large improvement earns an extra ply. A small one can make the
+   first scout deep enough already. Equality keeps the planned depth. */
+static int late_retry_depth(int child_depth, int score, int best_score)
+{
+    if (score > best_score + 42 + 2 * child_depth)
+        return child_depth + 1;
+    if (score < best_score + child_depth)
+        return child_depth - 1;
+    return child_depth;
+}
 /* Real moves have destinations 0..63. The root uses -1 for no move. */
 enum { NULL_MOVE_TO = -2 };
 
@@ -2186,7 +2245,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
 
 /* Search from the opponent's side with a one-point window. Give the caller
    the score from its own side again, and restore history even on failure. */
-static int search_after_pass(const struct Position *position, int depth, int ply, int beta,
+static int search_after_pass(const struct Position *position, int depth, int ply, int node_type, int beta,
                              int estimate, struct PositionHistory *history, struct MoveHints *hints,
                              struct SearchStats *stats, int *score)
 {
@@ -2200,7 +2259,7 @@ static int search_after_pass(const struct Position *position, int depth, int ply
             ply, depth, child_depth, beta, estimate, stats->nodes);
 #endif
     struct SearchResult reply;
-    int success = negamax(&child, child_depth, ply + 1, SCOUT_NODE, -beta, 1 - beta,
+    int success = negamax(&child, child_depth, ply + 1, opposite_scout(node_type), -beta, 1 - beta,
                           NULL_MOVE_TO, NULL, history, hints, stats, &reply);
     if (history != NULL)
         history->count--;
@@ -2518,9 +2577,15 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     const struct TranspositionEntry *entry = find_table_entry(stats->table, position);
     int main_search = depth > 0;
     if (main_search) {
+        if (ply == 0 || stats->root_window == 0)
+            stats->root_window = beta - alpha;
+        /* Siblings share a cutoff count. Start a fresh count for the
+           grandchildren before the first child gets to search them. */
+        stats->cutoffs_at_ply[ply + 2] = 0;
+        stats->move_number_at_ply[ply] = 0;
         stats->pv_at_ply[ply] = node_type == PV_NODE || (entry != NULL && entry->pv);
         stats->pv_at_ply[ply + 1] = 0;
-        if (ply > 0 && node_type == SCOUT_NODE && beta == alpha + 1 && stats->table != NULL
+        if (ply > 0 && node_type != PV_NODE && beta == alpha + 1 && stats->table != NULL
             && scout_table_cutoff(stats->table, position, depth, ply, beta, &result->score)) {
             free(moves);
             return 1;
@@ -2531,6 +2596,8 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     /* The root driver chooses its own first move. Below the root a
        matching table move can guide ordering at any saved depth. */
     struct Move preferred_from_table;
+    if (preferred != NULL && move_index(moves, count, preferred) < 0)
+        preferred = NULL;
     if (ply > 0 && preferred == NULL && stats->table != NULL) {
         const struct Move *saved = find_saved_move(stats->table, position);
         if (move_index(moves, count, saved) >= 0) {
@@ -2552,7 +2619,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
     /* A scout can finish on a saved bound. A PV visit still searches for
        its continuation, even when the window is only one point wide. */
-    if (depth <= 0 && node_type == SCOUT_NODE && history != NULL && stats->table != NULL
+    if (depth <= 0 && node_type != PV_NODE && history != NULL && stats->table != NULL
         && quiescence_cutoff(stats->table, position, ply, depth, previous_to, history, alpha, beta, &result->score)) {
         free(moves);
         return 1;
@@ -2564,9 +2631,16 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     int uncorrected_eval = NO_STATIC_EVAL;
     struct CorrectionHistory *history_row = NULL;
     struct CorrectionIndex index;
+    int correction = 0;
+    if (stats->corrections != NULL && (!in_check || depth > 0)) {
+        index = correction_index(position);
+        correction = evaluation_correction(&stats->corrections[position->side_to_move], index);
+    }
+    int likely_fail_low = node_type == PV_NODE && preferred != NULL && entry != NULL
+                          && (entry->bound == BOUND_UPPER || entry->bound == BOUND_EXACT)
+                          && entry->depth >= depth;
     /* A full-depth visit can leave an evaluation for a later horizon visit. */
     if (!in_check) {
-        int correction = 0;
         /* At the horizon after a pass, a table miss reuses the parent's
            corrected evaluation from the other player's perspective. */
         if (depth == 0 && previous_to == NULL_MOVE_TO && entry == NULL)
@@ -2576,8 +2650,6 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         static_eval = uncorrected_eval;
         if (stats->corrections != NULL) {
             history_row = &stats->corrections[position->side_to_move];
-            index = correction_index(position);
-            correction = evaluation_correction(history_row, index);
             static_eval = corrected_static_eval(uncorrected_eval, correction);
         }
         /* On a main-search miss, the reference saves the raw evaluation
@@ -2585,7 +2657,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         if (main_search && entry == NULL && node_type == PV_NODE && stats->table != NULL) {
             find_table_entry(stats->table, position)->pv = 1;
         }
-        if (depth > 0 && node_type == SCOUT_NODE) {
+        if (depth > 0 && node_type != PV_NODE) {
             int estimate = pruning_estimate(entry, position, ply, static_eval, stats->nodes);
             int improving = static_eval > earlier_eval;
             /* Razoring can hand a low estimate to quiescence. */
@@ -2616,7 +2688,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
                 && has_non_pawn_material(position)) {
                 int null_score;
                 stats->static_eval_at_ply[ply] = static_eval;
-                if (!search_after_pass(position, depth, ply, beta, estimate, history,
+                if (!search_after_pass(position, depth, ply, node_type, beta, estimate, history,
                                        hints, stats, &null_score)) {
                     free(moves);
                     return 0;
@@ -2639,6 +2711,19 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
 
     result->score = -INFINITE_SCORE;
+    int previous_move_number = ply > 0 ? stats->move_number_at_ply[ply - 1] : 0;
+    /* These adjustments are shared by all moves at this node. */
+    int adjustment = -4 * abs(correction);
+    if (stats->pv_at_ply[ply] && !likely_fail_low)
+        adjustment -= 2048;
+    if (previous_move_number > 7)
+        adjustment -= 1024;
+    if (node_type == CUT_NODE)
+        adjustment += 2048;
+    if (preferred != NULL && !is_quiet_move(position, *preferred))
+        adjustment += 1024;
+    if (node_type == PV_NODE)
+        adjustment -= 1024;
     struct Move *countermove = NULL;
     if (hints != NULL && previous_to >= 0) {
         int piece = position->board[previous_to];
@@ -2724,6 +2809,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         }
         /* The child needs the history score of the move that reached it.
            Missing continuation rows represent the frames before the root. */
+        stats->move_number_at_ply[ply] = i + 1;
         int main_history = 0;
         if (hints != NULL)
             main_history = hints->quiet_history[position->side_to_move][moves[i].from][moves[i].to];
@@ -2737,9 +2823,40 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             success = negamax(&child, child_depth, ply + 1, PV_NODE, -beta, -alpha,
                               to, NULL, history, hints, stats, &reply);
         } else {
-            /* A one-point scout asks whether this move can beat alpha. */
-            success = negamax(&child, child_depth, ply + 1, SCOUT_NODE, -alpha - 1, -alpha,
+            int scout_depth = child_depth;
+            int scout_type = opposite_scout(node_type);
+            /* Give the first two moves near the top of a PV their usual depth.
+               A capture on a marked PV is also normally exempt. */
+            int first_moves = node_type == PV_NODE && ply <= 1 ? 2 : 1;
+            if (depth >= 2 && i + 1 > first_moves
+                && (!stats->pv_at_ply[ply] || is_quiet_move(position, moves[i])
+                    || (node_type == CUT_NODE && previous_move_number > 1))) {
+                int move_adjustment = adjustment;
+                if (stats->cutoffs_at_ply[ply + 1] > 3)
+                    move_adjustment += 1024;
+                scout_depth = late_scout_depth(depth, i + 1, static_eval > earlier_eval,
+                                               beta - alpha, stats->root_window, move_adjustment,
+                                               stats->move_stat_at_ply[ply]);
+                scout_type = CUT_NODE;
+            }
+            success = negamax(&child, scout_depth, ply + 1, scout_type, -alpha - 1, -alpha,
                               to, NULL, history, hints, stats, &reply);
+            if (success && scout_depth < child_depth && -reply.score > alpha) {
+                /* Reuse the child board. The deeper scout can overturn
+                   the shallow score before we decide on a PV search. */
+                child_depth = late_retry_depth(child_depth, -reply.score, result->score);
+                if (child_depth > scout_depth)
+                    success = negamax(&child, child_depth, ply + 1, opposite_scout(node_type),
+                                      -alpha - 1, -alpha, to, NULL, history, hints, stats, &reply);
+                if (success && hints != NULL) {
+                    int bonus = 0;
+                    if (-reply.score <= alpha)
+                        bonus = -history_penalty(child_depth);
+                    else if (-reply.score >= beta)
+                        bonus = history_bonus(child_depth);
+                    learn_from_late_scout(hints, position, moves[i], ply, in_check, bonus);
+                }
+            }
             /* At the root, get the improving move's line even if the scout
                reached beta. Below the root that bound already settles the cutoff. */
             if (success && node_type == PV_NODE && -reply.score > alpha
@@ -2786,6 +2903,8 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         /* The caller already has an alternative at least this good.
            Keep the score we found, but skip the remaining moves. */
         if (alpha >= beta) {
+            if (stats->cutoffs_at_ply[ply] < 254)
+                stats->cutoffs_at_ply[ply] += preferred == NULL ? 2 : 1;
             if (hints != NULL && is_quiet_move(position, moves[i])) {
                 remember_killer(hints, ply, moves[i]);
                 if (countermove != NULL)
