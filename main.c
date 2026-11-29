@@ -130,6 +130,7 @@ struct SearchStats {
     int pv_at_ply[MAX_SEARCH_PLY + 1];
     int move_stat_at_ply[MAX_SEARCH_PLY]; /* History score of the move played here. */
     int move_number_at_ply[MAX_SEARCH_PLY];
+    int in_check_at_ply[MAX_SEARCH_PLY];
     int cutoffs_at_ply[MAX_SEARCH_PLY + 2];
     int root_window; /* Width at the start of this aspiration attempt. */
     int root_optimism;        /* Opposite sides use opposite signs. */
@@ -148,7 +149,7 @@ struct MoveHints {
     struct Move killers[MAX_SEARCH_PLY][2]; /* Most recent quiet best moves at this ply. */
     struct Move countermove[PIECE_COUNT][64]; /* Previous piece and destination. */
     signed char quiet_history[2][64][64]; /* Color, starting square, destination. */
-    signed char *history_for_eval[MAX_SEARCH_PLY]; /* Entry the child can update after this move. */
+    signed char *noncapture_history[MAX_SEARCH_PLY]; /* Entry for the move played at this ply. */
     int capture_history[PIECE_COUNT][64][WHITE_KING + 1]; /* Mover, destination, victim type. */
 };
 
@@ -1590,7 +1591,7 @@ static void clear_move_hints(struct MoveHints *hints)
         hints->replies_at_ply[ply] = NULL;
     struct Move empty = { -1, -1, EMPTY, -1, -1, -1 };
     for (int ply = 0; ply < MAX_SEARCH_PLY; ply++) {
-        hints->history_for_eval[ply] = NULL;
+        hints->noncapture_history[ply] = NULL;
         hints->killers[ply][0] = empty;
         hints->killers[ply][1] = empty;
     }
@@ -1657,11 +1658,8 @@ static void record_capture_results(struct MoveHints *hints, const struct Positio
     }
 }
 
-static void update_reply_history(struct ReplyHistory *replies, const struct Position *position,
-                                 struct Move move, int change)
+static void update_reply_history(struct ReplyHistory *replies, int piece, int to, int change)
 {
-    int piece = position->board[move.from];
-    int to = history_destination(move);
     int scaled = 128 * replies->score[piece][to];
     int value = (scaled + change - scaled * abs(change) / 50000) / 128;
     if (value < -128)
@@ -1685,9 +1683,11 @@ static int reply_value(const struct ReplyHistory *row, int piece, int to)
 static void teach_reply(struct ReplyHistory *replies, struct ReplyHistory *two_plies_back,
                         const struct Position *position, struct Move move, int change)
 {
-    update_reply_history(replies, position, move, change * 949 / 1024);
+    int piece = position->board[move.from];
+    int to = history_destination(move);
+    update_reply_history(replies, piece, to, change * 949 / 1024);
     if (two_plies_back != NULL)
-        update_reply_history(two_plies_back, position, move, change * 1003 / 1024);
+        update_reply_history(two_plies_back, piece, to, change * 1003 / 1024);
 }
 
 static void record_quiet_results(struct MoveHints *hints, const struct Position *position,
@@ -1712,15 +1712,16 @@ static void record_quiet_results(struct MoveHints *hints, const struct Position 
     }
 }
 
-static void learn_from_late_scout(struct MoveHints *hints, const struct Position *position,
-                                  struct Move move, int ply, int in_check, int bonus)
+/* Start with the history row for the move preceding the one being scored. */
+static void update_earlier_replies(struct MoveHints *hints, int piece, int to,
+                                   int ply, int in_check, int bonus)
 {
     const int weights[] = { 949, 1003, 596, 1001, 122, 977 };
     int rows = in_check ? 2 : 6;
     for (int back = 0; back < rows && back <= ply; back++) {
         struct ReplyHistory *row = hints->replies_at_ply[ply - back];
         if (row != NULL)
-            update_reply_history(row, position, move, bonus * weights[back] / 1024);
+            update_reply_history(row, piece, to, bonus * weights[back] / 1024);
     }
 }
 
@@ -1923,6 +1924,30 @@ static void save_quiescence_bound(struct SearchTable *table, const struct Positi
 /* Both kinds of scout use a one-point window. A cut node is the side
    expected to find a move that reaches beta. */
 enum { SCOUT_NODE, PV_NODE, CUT_NODE };
+
+/* When every reply fails low, use the search result to judge the move
+   that brought us here. Each static evaluation belongs to its side to move. */
+static int fail_low_weight(const struct SearchStats *stats, int ply, int depth,
+                           int node_type, int score)
+{
+    int parent = ply - 1;
+    int weight = 0;
+    if (depth > 5)
+        weight += 117;
+    if (node_type == PV_NODE || node_type == CUT_NODE)
+        weight += 39;
+    if (stats->move_number_at_ply[parent] > 8)
+        weight += 168;
+    if (!stats->in_check_at_ply[ply] && score <= stats->static_eval_at_ply[ply] - 108)
+        weight += 115;
+    if (!stats->in_check_at_ply[parent] && score <= -stats->static_eval_at_ply[parent] - 83)
+        weight += 119;
+    int history_weight = -stats->move_stat_at_ply[parent] / 113;
+    if (history_weight > 300)
+        history_weight = 300;
+    weight += history_weight;
+    return weight > 0 ? weight : 0;
+}
 
 static int opposite_scout(int node_type)
 {
@@ -2605,6 +2630,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
 
     int in_check = is_in_check(position, position->side_to_move);
+    stats->in_check_at_ply[ply] = in_check;
     /* The root driver chooses its own first move. Below the root a
        matching table move can guide ordering at any saved depth. */
     struct Move preferred_from_table;
@@ -2670,8 +2696,8 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             find_table_entry(stats->table, position)->pv = 1;
         }
         if (main_search && ply > 0 && previous_to >= 0 && hints != NULL
-            && hints->history_for_eval[ply - 1] != NULL)
-            learn_from_evaluation(hints->history_for_eval[ply - 1],
+            && !stats->in_check_at_ply[ply - 1] && hints->noncapture_history[ply - 1] != NULL)
+            learn_from_evaluation(hints->noncapture_history[ply - 1],
                                   stats->static_eval_at_ply[ply - 1], static_eval);
         if (depth > 0 && node_type != PV_NODE) {
             int estimate = pruning_estimate(entry, position, ply, static_eval, stats->nodes);
@@ -2829,10 +2855,9 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         if (hints != NULL) {
             signed char *move_history = &hints->quiet_history[position->side_to_move][moves[i].from][to];
             main_history = *move_history;
-            hints->history_for_eval[ply] = NULL;
-            if (!in_check && position->board[moves[i].to] == EMPTY
-                && moves[i].en_passant_capture_square == -1)
-                hints->history_for_eval[ply] = move_history;
+            hints->noncapture_history[ply] = NULL;
+            if (position->board[moves[i].to] == EMPTY && moves[i].en_passant_capture_square == -1)
+                hints->noncapture_history[ply] = move_history;
         }
         stats->move_stat_at_ply[ply] = 128 * (2 * last + two_back + four_back) + 64 * main_history - 4123;
         if (!enter_search_child(position, moves[i], &child, ply, history, hints, stats)) {
@@ -2875,7 +2900,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
                         bonus = -history_penalty(child_depth);
                     else if (-reply.score >= beta)
                         bonus = history_bonus(child_depth);
-                    learn_from_late_scout(hints, position, moves[i], ply, in_check, bonus);
+                    update_earlier_replies(hints, piece, to, ply, in_check, bonus);
                 }
             }
             /* At the root, get the improving move's line even if the scout
@@ -2955,8 +2980,8 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
     /* A cutoff or a completed improvement supplies a best move. An upper
        bound alone does not. A failed child returned before reaching here. */
-    if (hints != NULL && alpha > starting_alpha) {
-        struct Move best = result->pv[0];
+    if (hints != NULL && best_move != NULL) {
+        struct Move best = *best_move;
         record_capture_results(hints, position, depth, best, failed_moves, failed_count);
         if (is_quiet_move(position, best)) {
             remember_killer(hints, ply, best);
@@ -2966,6 +2991,15 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             record_quiet_results(hints, position, replies, two_plies_back, bonus_depth, best,
                                  failed_moves, failed_count);
         }
+    } else if (hints != NULL && ply > 0 && previous_to >= 0
+               && hints->noncapture_history[ply - 1] != NULL) {
+        int weight = fail_low_weight(stats, ply, depth, node_type, result->score);
+        int bonus = history_bonus(depth) * weight;
+        update_quiet_history(hints->noncapture_history[ply - 1], bonus / 307);
+        /* Read the previous destination on today's board. A promoted
+           piece is already there and castling has emptied the rook square. */
+        update_earlier_replies(hints, position->board[previous_to], previous_to,
+                               ply - 1, stats->in_check_at_ply[ply - 1], bonus / 160);
     }
     free(moves);
     return 1;

@@ -2216,7 +2216,8 @@ static void test_two_plies_back(void)
     struct SearchResult result;
     assert(negamax(&position, 3, 2, SCOUT_NODE, -201, -200, a6.to, &h3, NULL, &hints, &stats, &result));
     expect_same_move(result.pv[0], h3);
-    assert(last->score[WHITE_PAWN][h3.to] == 6 && older->score[WHITE_PAWN][h3.to] == 7);
+    /* Black's fail-low adds one point to each row before White records h3. */
+    assert(last->score[WHITE_PAWN][h3.to] == 7 && older->score[WHITE_PAWN][h3.to] == 8);
     assert(older->score[WHITE_PAWN][a3.to] == 0); /* Never tried after h3 cut off. */
     record_quiet_results(&hints, &position, last, older, 4, h3, &a3, 1);
     assert(last->score[WHITE_PAWN][a3.to] == -11 && older->score[WHITE_PAWN][a3.to] == -12);
@@ -2509,6 +2510,60 @@ static void test_history_from_evaluation(void)
         assert(!negamax(&parent, cases[i].depth, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                         -1, &move, NULL, &hints, &stats, &result));
         assert(hints.quiet_history[WHITE][move.from][history_destination(move)] == cases[i].expected);
+    }
+}
+
+static void test_fail_low_history(void)
+{
+    struct SearchStats stats = { 0 };
+    stats.static_eval_at_ply[0] = 89;
+    stats.static_eval_at_ply[1] = -182;
+    stats.move_stat_at_ply[0] = -2907;
+    assert(fail_low_weight(&stats, 1, 1, PV_NODE, -364) == 298); /* Opening node 58. */
+
+    /* Zero evaluations put the two score margins at -83 and -108. */
+    stats.static_eval_at_ply[0] = stats.static_eval_at_ply[1] = 0;
+    stats.move_stat_at_ply[0] = 0;
+    stats.move_number_at_ply[0] = 8;
+    assert(fail_low_weight(&stats, 1, 5, SCOUT_NODE, -82) == 0);
+    assert(fail_low_weight(&stats, 1, 5, SCOUT_NODE, -83) == 119);
+    assert(fail_low_weight(&stats, 1, 5, SCOUT_NODE, -107) == 119);
+    assert(fail_low_weight(&stats, 1, 5, SCOUT_NODE, -108) == 234);
+    stats.in_check_at_ply[1] = 1;
+    assert(fail_low_weight(&stats, 1, 5, SCOUT_NODE, -108) == 119);
+    stats.in_check_at_ply[0] = 1;
+    stats.move_number_at_ply[0] = 9;
+    stats.move_stat_at_ply[0] = -34013; /* 301 becomes 300. */
+    assert(fail_low_weight(&stats, 1, 6, CUT_NODE, -108) == 117 + 39 + 168 + 300);
+    stats.move_stat_at_ply[0] = 34013;
+    assert(fail_low_weight(&stats, 1, 5, CUT_NODE, -108) == 0);
+
+    /* Black is a pawn down and every reply falls below alpha. Seed the
+       path as if White had just played a2a3, optionally escaping check. */
+    struct Position child = position_from_fen("7k/8/8/8/8/P7/8/K7", "b", "-");
+    int a2 = 8, a3 = 16, ply = 4;
+    for (int trial = 0; trial < 4; trial++) {
+        clear_move_hints(&hints);
+        struct SearchStats visit = { 0 };
+        visit.in_check_at_ply[ply - 1] = trial == 1;
+        visit.static_eval_at_ply[ply - 1] = 100;
+        visit.move_stat_at_ply[ply - 1] = -33900;
+        visit.move_number_at_ply[ply - 1] = 9;
+        signed char *entry = &hints.quiet_history[WHITE][a2][a3];
+        if (trial != 2) /* A previous capture leaves the slot empty. */
+            hints.noncapture_history[ply - 1] = entry;
+        int previous_to = trial == 3 ? NULL_MOVE_TO : a3;
+        struct ReplyHistory rows[3] = { 0 };
+        for (int back = 0; back < 3; back++)
+            hints.replies_at_ply[ply - 1 - back] = &rows[back];
+        struct SearchResult result;
+        assert(negamax(&child, 2, ply, PV_NODE, 0, 1, previous_to, NULL,
+                       NULL, &hints, &visit, &result));
+        assert(result.score == -100);
+        assert(*entry == (trial < 2 ? 9 : 0));
+        assert(rows[0].score[WHITE_PAWN][a3] == (trial < 2 ? 8 : 0));
+        assert(rows[1].score[WHITE_PAWN][a3] == (trial < 2 ? 8 : 0));
+        assert(rows[2].score[WHITE_PAWN][a3] == (trial == 0 ? 5 : 0));
     }
 }
 
@@ -2976,6 +3031,7 @@ int main(void)
     test_countermoves();
     test_quiet_history();
     test_history_from_evaluation();
+    test_fail_low_history();
     test_history_penalties();
     puts("Search checks passed");
     return 0;

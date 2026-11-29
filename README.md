@@ -4378,6 +4378,49 @@ checks all 150 played moves in order, including their ply. In the queen
 ending C chooses Qb8 in 261 nodes, while the reference finds mate in
 two with Kf7 in 270.
 
+## Lesson 96 — What does a failed reply tell us about the previous move?
+
+At node 57 of the opening search, White has played e4 and Black needs
+to beat alpha, −195. Black tries a6. At node 58, White's position scores
++364. From Black's seat that is −364. The remaining replies get pruned,
+so Black finishes below alpha. This is a **fail-low**. The completed
+search now supplies evidence about the move that set Black this problem,
+White's e4.
+
+`fail_low_weight` combines several observations. Here is the calculation
+at node 58, using the reference's internal score units.
+
+| Observation | Weight |
+| --- | ---: |
+| Black is searching a principal-variation node. | 39 |
+| −364 is at least 108 below Black's static evaluation of −182. | 115 |
+| −364 is at least 83 below White's static evaluation of +89 viewed from Black's seat (−89). | 119 |
+| e4's move-ordering statistic was −2907. Dividing 2907 by 113 rounds down to 25. | 25 |
+| **Total** | **298** |
+
+An expected cut node earns the same 39 points as a principal-variation
+node. Depths above five and a previous move tried ninth or later add weight too.
+Each evaluation comparison applies only when its side was outside check.
+An established move with a high ordering statistic can reduce the
+weight, down to zero.
+
+At depth one the history bonus is −33. Main history receives
+`−33 × 298 / 307 = −32` after rounding toward zero. Both engines
+therefore change White's e4 entry from **44 to 43**. The negative sign
+comes from the shallow-depth bonus. At depth two that bonus is +355.
+
+The same result also updates the continuation histories for e4, starting
+with the move immediately before e4 and looking back up to six moves.
+These updates use a divisor of 160 followed by each row's usual weight.
+If White was escaping check, only the nearest two rows participate.
+There are no earlier search moves in this opening example. If the previous
+move was a capture or a search pass, it gets no fail-low update. A noncapturing promotion
+qualifies, with the promoted piece on the destination for the reply lookup.
+
+The opening still matches through all 150 moves searched at depth four.
+In the Ke6/Qb4 versus Kh8 ending, C chooses Qb8 in 261 nodes and the
+reference finds mate in two with Kf7 in 270.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
