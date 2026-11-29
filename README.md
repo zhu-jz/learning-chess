@@ -4300,6 +4300,46 @@ In the Ke6/Qb4 versus Kh8 ending from Lesson 92, the C engine again
 finds Kf7 and reports mate in two at depth four. Both engines give the
 line Kf7 Kh7. C counts 413 nodes and the reference counts 270.
 
+## Lesson 94 — What did the last quiet move do for its player?
+
+At node 36 of a fresh starting-position search, White has just played e4.
+Before the move, White's corrected static evaluation was +79. After the
+move, Black evaluates the board at −182. From White's seat that is +182,
+a gain of 103 internal units. What can the engine learn before Black has
+even searched a reply?
+
+Both engines add `16 × 103 = 1648` to the history for White's e2–e4.
+One stored history point represents 64 units. The entry started at zero,
+so it becomes `1648 / 64 = 25`, rounding toward zero. The move picker
+reads that entry the next time it ranks quiet moves. The evaluation of
+the board itself stays the same.
+
+In `learn_from_evaluation`, the signed gain is `-after - before` because
+the two players evaluate from opposite sides. The bonus is limited to
+±2000. Each update also forgets a fraction of the old scaled entry,
+`abs(bonus) / 7183`. Multiply before dividing to keep the fractional
+effect on large entries. The final stored value fits in −128 through +127.
+
+The parent remembers which history entry its child can update. The move
+must start outside check, leave the opponent outside check, and take no
+piece. En passant removes a pawn.
+Castling and a forward promotion can qualify. Castling uses the rook's
+starting square as the destination in the history table.
+
+A main-search visit applies the update after obtaining its corrected
+static evaluation. That includes the depth-one PV visit at node 36,
+where the missing preferred move sends the search into quiescence.
+A visit that starts in quiescence skips the update.
+
+The next e4 visit shows how two learning rules interact. At node 57,
+the reference starts with a history entry of 27, and C starts with 29.
+Both use the same static evaluations (+89 and −182) and finish with
+entries of 44 and 46. Between these visits the engines gave e4 different
+credit for its search results. They still agree on every move through node 78.
+At depth four, C chooses d4 in 122 nodes. The reference chooses e4 in
+150. In the queen ending from Lesson 93, C now chooses Qb8 in 261
+nodes and misses the reference's mate in two with Kf7 in 270 nodes.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

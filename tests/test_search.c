@@ -2463,6 +2463,54 @@ static void test_countermoves(void)
     assert(hints.countermove[WHITE_PAWN][e4].from == -1);
 }
 
+static void test_history_from_evaluation(void)
+{
+    int entry = 0;
+    learn_from_evaluation(&entry, 79, -182);
+    assert(entry == 25); /* First e4 visit at depth two in both engines. */
+    learn_from_evaluation(&entry, 0, 300);
+    assert(entry == -13); /* Capped penalty, including decay of the old 25. */
+    entry = 0;
+    learn_from_evaluation(&entry, 0, -300);
+    assert(entry == 31);
+
+    /* Give only the preferred move a visit. The parent and child have
+       saved evaluations of 79 and -182, independent of material. */
+    struct {
+        char *board, *ep, *move;
+        int depth, expected;
+    } cases[] = {
+        { "7k/8/8/8/8/8/P7/K7", "-", "a2a3", 2, 25 },
+        { "7k/8/8/8/8/8/P7/K7", "-", "a2a3", 1, 0 }, /* Horizon only. */
+        { "7k/8/8/8/8/1p6/P7/K7", "-", "a2b3", 2, 0 },
+        { "7k/8/8/3pP3/8/8/8/K7", "d6", "e5d6", 2, 0 },
+        { "7k/8/8/8/8/8/8/K6r", "-", "a1a2", 2, 0 }, /* Escape check. */
+        { "7k/8/8/8/8/8/R7/K7", "-", "a2h2", 2, 0 }, /* Give check. */
+        { "7k/P7/8/8/8/8/8/K7", "-", "a7a8n", 2, 25 },
+        { "7k/8/8/8/8/8/8/R3K3", "-", "e1c1", 2, 25 }
+    };
+    static struct SearchTable table;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct Position parent = position_from_fen(cases[i].board, "w", cases[i].ep);
+        if (strcmp(cases[i].move, "e1c1") == 0)
+            parent.castling[WHITE_QUEENSIDE] = 1;
+        struct Move move = legal_move_named(parent, cases[i].move);
+        struct Position child = parent;
+        assert(apply_move(&child, move));
+        clear_move_hints(&hints);
+        table.position_count = table.next_position = 0;
+        entry_for_position(&table, &parent)->static_eval = 79;
+        entry_for_position(&table, &child)->static_eval = -182;
+        struct SearchStats stats = { 0 };
+        stats.table = &table;
+        stats.nodes = ULLONG_MAX - 1;
+        struct SearchResult result;
+        assert(!negamax(&parent, cases[i].depth, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                        -1, &move, NULL, &hints, &stats, &result));
+        assert(hints.quiet_history[WHITE][move.from][history_destination(move)] == cases[i].expected);
+    }
+}
+
 static void test_quiet_history(void)
 {
     clear_move_hints(&hints);
@@ -2552,7 +2600,7 @@ static void test_quiet_history(void)
     order_quiet_moves(&position, moves, 0, &hints, NULL, NULL);
     free(moves);
 
-    /* Castling earns quiet credit using the king's starting and ending squares. */
+    /* Castling uses the king's and rook's starting squares in move history. */
     position = position_from_fen("7k/8/8/8/8/8/8/R3K3", "w", "-");
     position.castling[WHITE_QUEENSIDE] = 1;
     position.halfmove_clock = 99;
@@ -2560,7 +2608,7 @@ static void test_quiet_history(void)
     clear_move_hints(&hints);
     stats.nodes = 0;
     success = negamax(&position, 1, 0, SCOUT_NODE, -1, 0, -1, &castle, NULL, &hints, &stats, &result);
-    assert(success && stats.nodes == 1 && hints.quiet_history[WHITE][4][2] == 1);
+    assert(success && stats.nodes == 1 && hints.quiet_history[WHITE][4][0] == 1);
     check_pv(position, result, 0);
 }
 
@@ -2940,6 +2988,7 @@ int main(void)
     test_killer_search();
     test_countermoves();
     test_quiet_history();
+    test_history_from_evaluation();
     test_history_penalties();
     puts("Search checks passed");
     return 0;

@@ -148,6 +148,7 @@ struct MoveHints {
     struct Move killers[MAX_SEARCH_PLY][2]; /* Newest quiet cutoff first. */
     struct Move countermove[PIECE_COUNT][64]; /* Previous piece and destination. */
     int quiet_history[2][64][64]; /* Color, starting square, destination. */
+    int *history_for_eval[MAX_SEARCH_PLY]; /* Entry the child can update after this move. */
     int capture_history[PIECE_COUNT][64][WHITE_KING + 1]; /* Mover, destination, victim type. */
 };
 enum { HISTORY_LIMIT = 10000 };
@@ -1471,11 +1472,12 @@ static int quiet_move_score(const struct Position *position, struct Move move,
 {
     if (hints == NULL)
         return 0;
-    int score = hints->quiet_history[position->side_to_move][move.from][move.to];
+    int to = history_destination(move);
+    int score = hints->quiet_history[position->side_to_move][move.from][to];
     if (replies != NULL)
-        score += 2 * replies->score[position->board[move.from]][history_destination(move)];
+        score += 2 * replies->score[position->board[move.from]][to];
     if (two_plies_back != NULL)
-        score += two_plies_back->score[position->board[move.from]][history_destination(move)];
+        score += two_plies_back->score[position->board[move.from]][to];
     return score;
 }
 
@@ -1589,6 +1591,7 @@ static void clear_move_hints(struct MoveHints *hints)
         hints->replies_at_ply[ply] = NULL;
     struct Move empty = { -1, -1, EMPTY, -1, -1, -1 };
     for (int ply = 0; ply < MAX_SEARCH_PLY; ply++) {
+        hints->history_for_eval[ply] = NULL;
         hints->killers[ply][0] = empty;
         hints->killers[ply][1] = empty;
     }
@@ -1609,7 +1612,8 @@ static void clear_move_hints(struct MoveHints *hints)
 
 static void update_quiet_history(struct MoveHints *hints, int color, struct Move move, int change)
 {
-    int old_score = hints->quiet_history[color][move.from][move.to];
+    int to = history_destination(move);
+    int old_score = hints->quiet_history[color][move.from][to];
     /* Each update forgets a fraction of the old score. The largest
        product is 10000 * 16, so use long for the multiplication. */
     int decay = (long)old_score * abs(change) / HISTORY_LIMIT;
@@ -1618,7 +1622,16 @@ static void update_quiet_history(struct MoveHints *hints, int color, struct Move
         score = HISTORY_LIMIT;
     if (score < -HISTORY_LIMIT)
         score = -HISTORY_LIMIT;
-    hints->quiet_history[color][move.from][move.to] = score;
+    hints->quiet_history[color][move.from][to] = score;
+}
+
+static void learn_from_evaluation(int *entry, int before, int after)
+{
+    /* After the move the opponent is evaluating, so the mover sees -after. */
+    int bonus = clamp_score(16 * (-after - before), -2000, 2000);
+    int scaled = 64 * *entry;
+    int decay = scaled * abs(bonus) / 7183;
+    *entry = clamp_score((scaled + bonus - decay) / 64, -128, 127);
 }
 
 static void update_capture_history(struct MoveHints *hints, const struct Position *position,
@@ -2657,6 +2670,10 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         if (main_search && entry == NULL && node_type == PV_NODE && stats->table != NULL) {
             find_table_entry(stats->table, position)->pv = 1;
         }
+        if (main_search && ply > 0 && previous_to >= 0 && hints != NULL
+            && hints->history_for_eval[ply - 1] != NULL)
+            learn_from_evaluation(hints->history_for_eval[ply - 1],
+                                  stats->static_eval_at_ply[ply - 1], static_eval);
         if (depth > 0 && node_type != PV_NODE) {
             int estimate = pruning_estimate(entry, position, ply, static_eval, stats->nodes);
             int improving = static_eval > earlier_eval;
@@ -2811,8 +2828,14 @@ static int negamax(const struct Position *position, int depth, int ply, int node
            Missing continuation rows represent the frames before the root. */
         stats->move_number_at_ply[ply] = i + 1;
         int main_history = 0;
-        if (hints != NULL)
-            main_history = hints->quiet_history[position->side_to_move][moves[i].from][moves[i].to];
+        if (hints != NULL) {
+            int *move_history = &hints->quiet_history[position->side_to_move][moves[i].from][to];
+            main_history = *move_history;
+            hints->history_for_eval[ply] = NULL;
+            if (!in_check && position->board[moves[i].to] == EMPTY
+                && moves[i].en_passant_capture_square == -1)
+                hints->history_for_eval[ply] = move_history;
+        }
         stats->move_stat_at_ply[ply] = 128 * (2 * last + two_back + four_back) + 64 * main_history - 4123;
         if (!enter_search_child(position, moves[i], &child, ply, history, hints, stats)) {
             free(moves);
