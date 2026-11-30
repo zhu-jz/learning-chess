@@ -1996,7 +1996,7 @@ static void test_promotion_stages(void)
     expect_same_move(moves[1], legal_move_named(position, "c7c8r"));
     expect_same_move(moves[2], legal_move_named(position, "c7c8b"));
     expect_same_move(moves[3], legal_move_named(position, "c7c8n"));
-    int first = first_ordinary_quiet(&position, moves, count, NULL, &hints, 0, NULL);
+    int first = first_ordinary_quiet(&position, moves, count, NULL, hints.killers[0], NULL);
     assert(first == 1);
     assert(skip_later_quiets(&position, moves, count, first, first) == 3);
     expect_same_move(moves[2], legal_move_named(position, "c7c8q"));
@@ -2139,7 +2139,7 @@ static void test_quiet_stage_reads_current_history(void)
         assert(count == 20);
         order_quiet_replies(&position, moves, count, hints.killers[0], NULL);
         search_move_first(moves, count, &d4);
-        int first = first_ordinary_quiet(&position, moves, count, &d4, &hints, 0, NULL);
+        int first = first_ordinary_quiet(&position, moves, count, &d4, hints.killers[0], NULL);
         assert(first == 2);
         /* Supply the feedback an earlier branch could have left for h3. */
         update_quiet_history(&hints.quiet_history[WHITE][h3.from][h3.to], bonus);
@@ -2268,6 +2268,26 @@ static void test_reply_history_pruning(void)
     expect_move(result, "d1b1");
     assert(hints.quiet_history[WHITE][kb1.from][kb1.to] == 0);
     assert(hints.quiet_history[WHITE][ka2.from][ka2.to] == -2);
+}
+
+static void test_capture_history_after_saved_move(void)
+{
+    struct Position position = position_from_fen("7k/8/8/3r2p1/2P5/8/8/K2Q4", "w", "-");
+    struct Move check = legal_move_named(position, "d1h5");
+    struct Move pawn = legal_move_named(position, "c4d5");
+    struct Move queen = legal_move_named(position, "d1d5");
+    clear_move_hints(&hints);
+    assert(capture_score(&position, pawn, &hints) == 558);
+    assert(capture_score(&position, queen, &hints) == 558);
+
+    /* After Qh5+ Kg7, White tries cxd5 at depth one. Its history change
+       of -27 breaks the tie when the root finally scores the captures. */
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    assert(negamax(&position, 3, 0, PV_NODE, -2000, 2000, -1, &check,
+                   NULL, &hints, &stats, &result));
+    expect_same_move(result.pv[0], queen);
+    assert(result.score == 1000 && stats.nodes == 78);
 }
 
 static void test_capture_history(void)
@@ -3549,6 +3569,7 @@ int main(void)
     test_quiet_stage_reads_current_history();
     test_quiet_move_limit();
     test_reply_history_pruning();
+    test_capture_history_after_saved_move();
     test_capture_history();
     test_quiescence_capture_history();
     test_evasion_ordering();

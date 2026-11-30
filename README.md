@@ -4967,6 +4967,51 @@ one move. Both engines now report **mate in two** at depth three with
 matches on best move, score, principal variation, and nodes in **40 of
 48 cases**.
 
+## Lesson 111 — When are captures scored?
+
+White has a pawn on c4 and a queen on d1. Both can take Black's rook
+on d5. Suppose the search has a saved move, **Qh5+**, to try first.
+Should it score the two captures before playing the check or after
+the checking line returns?
+
+```text
+position fen 7k/8/8/3r2p1/2P5/8/8/K2Q4 w - - 0 1
+```
+
+The reference waits. In our material-only search test, the checking
+line begins **Qh5+ Kg7 cxd5**. White plays cxd5 at depth one, where
+the capture-history formula gives it a change of −27. The history
+entry identifies the moving piece, destination, and captured piece.
+Back at the root, cxd5 still means a white pawn taking a rook on d5.
+Qxd5 has its own entry because a different piece makes the capture.
+
+| Capture | Score before Qh5+ | Score when the capture stage starts |
+| --- | ---: | ---: |
+| cxd5 | 558 | 556 |
+| Qxd5 | 558 | 558 |
+
+The rook is worth 1276 in the ordering formula. With empty history,
+both moves score `7 * 1276 / 16`, and generation order puts cxd5
+first. The update makes the pawn capture's score `(7 * 1276 - 27) / 16`.
+We checked both orders with the reference picker. In the C test,
+searching Qxd5 first after the check returns takes **78 nodes**.
+Scoring the captures before the check took **81** and found the same
+best move.
+
+In `negamax`, `capture_start` is zero when there is no preferred move
+and one when the first slot belongs to a saved move. At that index
+the search ranks the captures and uses their current scores to decide
+which exchanges to defer. Those decisions last for the rest of this
+visit. A cutoff on the saved move skips the capture stage altogether.
+The killer moves, countermove, and quiet-sort depth are remembered at
+node entry, so the search can still use them after the child returns.
+
+The ordinary UCI engine uses NNUE and chooses its own first move.
+On this board at depth three, both engines report +1405 cp and the line
+`d1d5 g5g4 d5d4 h8h7`. C visits 98 nodes and the reference visits 97.
+The standard 12-position UCI comparison matches on best move, score,
+principal variation, and node count in **40 of 48 cases**.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

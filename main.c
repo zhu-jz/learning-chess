@@ -44,6 +44,8 @@ struct Move {
     int rook_to;
 };
 
+static const struct Move empty_move = { -1, -1, EMPTY, -1, -1, -1 };
+
 /* Each pair of squares can produce at most four promotion choices. The
    generous bound also accommodates study positions with unusual piece counts. */
 enum { MAX_MOVES = 64 * 64 * 4 };
@@ -1468,10 +1470,10 @@ static int has_non_pawn_material(const struct Position *position)
 }
 
 /* The picker offers preferred moves, killers and the countermove before
-   ordinary quiets. Locate that boundary before a child changes the hints. */
+   ordinary quiets. Use the replies remembered when this node began. */
 static int first_ordinary_quiet(const struct Position *position, const struct Move moves[], int count,
-                                const struct Move *preferred, const struct MoveHints *hints,
-                                int ply, const struct Move *countermove)
+                                const struct Move *preferred, const struct Move killers[2],
+                                const struct Move *countermove)
 {
     for (int i = 0; i < count; i++) {
         if (in_capture_stage(position, moves[i]))
@@ -1480,8 +1482,7 @@ static int first_ordinary_quiet(const struct Position *position, const struct Mo
             continue;
         if (countermove != NULL && same_move(moves[i], *countermove))
             continue;
-        if (hints != NULL && (same_move(moves[i], hints->killers[ply][0])
-                              || same_move(moves[i], hints->killers[ply][1])))
+        if (same_move(moves[i], killers[0]) || same_move(moves[i], killers[1]))
             continue;
         return i;
     }
@@ -1528,16 +1529,15 @@ static void clear_move_hints(struct MoveHints *hints)
     memset(hints->continuation, 0, sizeof(hints->continuation));
     for (int ply = 0; ply <= MAX_SEARCH_PLY; ply++)
         hints->replies_at_ply[ply] = NULL;
-    struct Move empty = { -1, -1, EMPTY, -1, -1, -1 };
     for (int ply = 0; ply < MAX_SEARCH_PLY; ply++) {
         hints->noncapture_history[ply] = NULL;
         hints->penalize_if_refuted[ply] = 0;
-        hints->killers[ply][0] = empty;
-        hints->killers[ply][1] = empty;
+        hints->killers[ply][0] = empty_move;
+        hints->killers[ply][1] = empty_move;
     }
     for (int piece = 0; piece < PIECE_COUNT; piece++) {
         for (int to = 0; to < 64; to++) {
-            hints->countermove[piece][to] = empty;
+            hints->countermove[piece][to] = empty_move;
             for (int victim = EMPTY; victim <= WHITE_KING; victim++)
                 hints->capture_history[piece][to][victim] = 0;
         }
@@ -2843,31 +2843,45 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         if (ply >= 4)
             four_plies_back = hints->replies_at_ply[ply - 3];
     }
-    struct QuietStage quiets = { 0 };
-    if (in_check) {
-        count = generate_ordered_evasions(position, moves, hints, replies);
-    } else {
-        count = generate_main_moves(position, moves, hints, depth, &quiets);
-        if (count < 0) {
-            free(moves);
-            return 0;
-        }
-        if (hints != NULL)
-            order_quiet_replies(position, moves, count, hints->killers[ply], countermove);
-        defer_losing_captures(position, moves, count, hints);
+    /* The picker remembers these replies and its depth before searching the
+       preferred move. Capture scores come from history after that search. */
+    struct Move killers[2] = { empty_move, empty_move };
+    struct Move remembered_counter = empty_move;
+    if (hints != NULL) {
+        killers[0] = hints->killers[ply][0];
+        killers[1] = hints->killers[ply][1];
     }
+    if (countermove != NULL)
+        remembered_counter = *countermove;
+    int picker_depth = depth;
+    struct QuietStage quiets = { 0 };
+    if (in_check)
+        count = generate_ordered_evasions(position, moves, hints, replies);
     search_move_first(moves, count, preferred);
+    int capture_start = preferred != NULL ? 1 : 0;
     int ordinary_start = count;
     int can_prune = ply > 0 && has_non_pawn_material(position);
     int limit_quiets = can_prune && !in_check;
-    if (!in_check)
-        ordinary_start = first_ordinary_quiet(position, moves, count, preferred, hints, ply, countermove);
     int starting_alpha = alpha;
     /* Like the reference, learn from alternatives among the first 32 moves
        tried. An improving move is never added to the list of failures. */
     struct Move failed_moves[32];
     int failed_count = 0;
     for (int i = 0; i < count; i++) {
+        if (!in_check && i == capture_start) {
+            count = generate_main_moves(position, moves, hints, picker_depth, &quiets);
+            if (count < 0) {
+                free(moves);
+                return 0;
+            }
+            order_quiet_replies(position, moves, count, killers, &remembered_counter);
+            defer_losing_captures(position, moves, count, hints);
+            /* A saved capture can displace another move during ranking.
+               Return it to slot zero so the loop tries it only once. */
+            search_move_first(moves, count, preferred);
+            ordinary_start = first_ordinary_quiet(position, moves, count, preferred, killers,
+                                                  &remembered_counter);
+        }
         if (i == ordinary_start)
             begin_quiet_stage(position, &quiets, hints, ply, moves, i);
         /* An earlier move may have changed the depth for this sibling. */
