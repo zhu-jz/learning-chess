@@ -54,6 +54,7 @@ enum { MAX_MOVES = 64 * 64 * 4 };
 enum { MATE_SCORE = 32000, INFINITE_SCORE = 32001, MAX_SEARCH_DEPTH = 4 };
 /* The reference reserves two score bands near mate using its 128-ply limit. */
 enum { TABLEBASE_LOSS = -MATE_SCORE + 2 * 128, TABLE_MATE = MATE_SCORE - 128 };
+enum { KNOWN_WIN = 10000 };
 /* Quiescence can follow checks beyond the requested depth. Bound recursion
    even when a long sequence does not repeat a position. */
 enum { MAX_SEARCH_PLY = 64 };
@@ -2522,7 +2523,7 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
         if (!apply_move(&child, move))
             return 0;
         int to = history_destination(move);
-        if (!in_check && result->score > TABLEBASE_LOSS && futility_base > -10000
+        if (!in_check && result->score > TABLEBASE_LOSS && futility_base > -KNOWN_WIN
             && to != previous_to && move.promotion == EMPTY
             && !is_in_check(&child, child.side_to_move)) {
             /* The move list is already legal. Count even candidates skipped
@@ -2818,6 +2819,21 @@ static int negamax(const struct Position *position, int depth, int ply, int node
                                  uncorrected_eval, previous_to, preferred, history, hints, stats, result);
         free(moves);
         return success;
+    }
+
+    /* In check, a scout can use a shallower tactical result if it reaches
+       beta + 401. Return that threshold even if the saved score is higher. */
+    if (in_check && node_type != PV_NODE && entry != NULL
+        && (entry->bound == BOUND_LOWER || entry->bound == BOUND_EXACT)
+        && entry->depth >= depth - 4 && entry->move.from >= 0
+        && !is_quiet_move(position, entry->move)) {
+        int value = score_from_table(entry->score, ply, position->halfmove_clock);
+        int threshold = beta + 401;
+        if (abs(beta) <= KNOWN_WIN && abs(value) <= KNOWN_WIN && value >= threshold) {
+            result->score = threshold;
+            free(moves);
+            return 1;
+        }
     }
 
     result->score = -INFINITE_SCORE;

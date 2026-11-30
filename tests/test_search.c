@@ -1273,6 +1273,61 @@ static void test_scout_table_cutoff(void)
     }
 }
 
+static void test_checked_capture_cutoff(void)
+{
+    /* The rook checks Kh1. White can take it on h2 or escape to g1. */
+    char *checked = "7k/8/8/8/8/8/7r/7K";
+    const int must_search = INT_MIN;
+    struct {
+        char *board, *move;
+        int node_type, depth, saved_depth;
+        enum ScoreBound bound;
+        int beta, saved_score, cutoff_score;
+    } cases[] = {
+        { checked, "h1h2", SCOUT_NODE, 4,  0, BOUND_LOWER, 100, 650, 501 },
+        { checked, "h1h2", CUT_NODE,   4,  0, BOUND_EXACT, 100, 501, 501 },
+        { checked, "h1h2", SCOUT_NODE, 4,  0, BOUND_LOWER, 100, 500, must_search },
+        { checked, "h1h2", SCOUT_NODE, 4, -1, BOUND_LOWER, 100, 650, must_search },
+        { checked, "h1h2", SCOUT_NODE, 4,  0, BOUND_UPPER, 100, 650, must_search },
+        { checked, "h1g1", SCOUT_NODE, 4,  0, BOUND_LOWER, 100, 650, must_search },
+        { checked, NULL,   SCOUT_NODE, 4,  0, BOUND_LOWER, 100, 650, must_search },
+        { checked, "h1h2", PV_NODE,    4,  0, BOUND_LOWER, 100, 650, must_search },
+        { checked, "h1h2", SCOUT_NODE, 0, -1, BOUND_LOWER, 100, 650, must_search },
+        /* A deeper entry already passes the ordinary table cutoff. */
+        { checked, "h1h2", SCOUT_NODE, 4,  5, BOUND_LOWER, 100, 650, 650 },
+        { checked, "h1h2", SCOUT_NODE, 4,  0, BOUND_LOWER, 100, 10000, 501 },
+        { checked, "h1h2", SCOUT_NODE, 4,  0, BOUND_LOWER, 100, 10001, must_search },
+        { checked, "h1h2", SCOUT_NODE, 4,  0, BOUND_LOWER, -10000, -9599, -9599 },
+        { checked, "h1h2", SCOUT_NODE, 4,  0, BOUND_LOWER, -10001, -9600, must_search },
+        /* A knight promotion interposes on d8. The destination is empty. */
+        { "r6K/3P4/8/8/8/8/8/7k", "d7d8n", SCOUT_NODE, 4, 0, BOUND_LOWER, 100, 650, 501 },
+        /* On b2 the rook can be taken, but it gives no check to Ka1. */
+        { "7k/8/8/8/8/8/1r6/K7", "a1b2", SCOUT_NODE, 4, 0, BOUND_LOWER, 100, 650, must_search }
+    };
+    static struct SearchTable table;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct Position position = position_from_fen(cases[i].board, "w", "-");
+        struct Move move;
+        if (cases[i].move != NULL)
+            move = legal_move_named(position, cases[i].move);
+        table.position_count = table.next_position = 0;
+        save_search_result(&table, &position, 0, cases[i].saved_score, cases[i].saved_depth, 1,
+                           cases[i].bound, 0, cases[i].move != NULL ? &move : NULL);
+        struct SearchStats stats = { 0 };
+        stats.table = &table;
+        struct SearchResult result;
+        int beta = cases[i].beta;
+        assert(negamax(&position, cases[i].depth, 1, cases[i].node_type, beta - 1, beta,
+                       -1, NULL, NULL, NULL, &stats, &result));
+        if (cases[i].cutoff_score == must_search)
+            assert(stats.nodes > 0);
+        else {
+            assert(result.score == cases[i].cutoff_score);
+            assert(stats.nodes == 0 && result.pv_length == 0);
+        }
+    }
+}
+
 static void test_table_move_history(void)
 {
     /* White can slide the rook to c1 or take the black rook on g1. Seed the
@@ -3584,6 +3639,7 @@ int main(void)
     test_transposition_entry();
     test_table_replacement();
     test_scout_table_cutoff();
+    test_checked_capture_cutoff();
     test_table_move_history();
     test_razoring();
     test_reverse_futility();

@@ -1279,7 +1279,7 @@ class UciTests(unittest.TestCase):
         self.send("position fen 7k/8/4K3/8/6Q1/8/8/8 w - - 0 1\ngo depth 3\n")
         self.expect("info depth 1 seldepth 1 score cp 1035 nodes 62 pv g4d4 h8h7", timeout=60)
         self.expect("info depth 2 seldepth 2 score cp 1035 nodes 102 pv g4d4 h8h7", timeout=60)
-        self.expect("info depth 3 seldepth 3 score cp 1067 nodes 190 pv g4g1", timeout=60)
+        self.expect("info depth 3 seldepth 3 score cp 1067 nodes 188 pv g4g1", timeout=60)
         self.expect("bestmove g4g1")
         self.send("position fen 7k/5K2/8/3Q4/8/8/8/8 b - - 0 1\ngo depth 3\n")
         self.expect("info depth 1 seldepth 1 score mate -1 nodes 12 pv h8h7", timeout=60)
@@ -1330,9 +1330,9 @@ class UciTests(unittest.TestCase):
     def test_root_preference_resets_with_each_go(self):
         # A depth-three search finds Qg1. A new depth one starts from Qd4.
         self.send("position fen 7k/8/4K3/8/6Q1/8/8/8 w - - 0 1\n")
-        self.expect_search(3, "cp", 1067, "g4g1", nodes=190)
+        self.expect_search(3, "cp", 1067, "g4g1", nodes=188)
         self.expect_search(1, "cp", 1042, "g4d4", nodes=62)
-        self.expect_search(3, "cp", 1076, "g4g1", nodes=190)
+        self.expect_search(3, "cp", 1076, "g4g1", nodes=188)
         self.expect_state({"e6": "K", "g4": "Q", "h8": "k"})
         self.send("quit\n")
         self.expect_exit()

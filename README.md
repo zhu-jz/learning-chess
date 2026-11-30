@@ -5052,6 +5052,52 @@ this board at depth four and report **+9 cp** with the same five-move
 line. C visits 130 nodes and the reference visits 114. The standard
 fixed-depth suite has **40 of 48 exact matches**.
 
+## Lesson 113 — When can a checked side skip searching its escape?
+
+Put White's king on h1, a black rook on h2, and Black's king on h8.
+White can answer the check with **Kxh2**. Suppose a scout is searching
+four plies deep with beta at 100. It only needs to know whether White
+can reach 100. How much confidence should it place in a shallower
+table entry for Kxh2?
+
+MiniFish uses a margin of **401 internal score units** for this decision.
+Here the threshold is 501. The table below changes one entry at a time
+on the same board, with a lower bound saved for Kxh2.
+
+| Saved depth | Saved score | What the depth-four scout does |
+| ---: | ---: | --- |
+| 0 | 500 | Searches an escape. |
+| 0 | 501 | Returns 501 without playing a move. |
+| 0 | 650 | Returns 501 without playing a move. |
+| −1 | 650 | Searches an escape. The entry is five plies shallower. |
+| 5 | 650 | The ordinary table cutoff returns 650 first. |
+
+The depth-zero entry can come from quiescence. Its depth must be at
+least `depth - 4`, and its bound must be lower or exact. The saved move
+must capture or promote. Even a pawn promoting to a knight on an empty
+square can qualify if it blocks the check. Both beta and the decoded
+table score must lie between −10000 and +10000, inclusive.
+
+In `negamax`, the ordinary table cutoff gets the first chance. The new
+rule runs in positive-depth main search, after a checked node has
+inherited its static evaluation and before it picks an evasion. It
+returns `beta + 401` with an empty principal variation. A PV node
+continues searching for the line it needs to report.
+
+There is a UCI example with no hand-set table entries.
+
+```text
+position fen 7k/8/4K3/8/6Q1/8/8/8 w - - 0 1
+go depth 3
+```
+
+In a fresh search, two queen checks leave Black with beta at −2154.
+The saved king captures on g7 and g8 have lower or exact bounds above
+−1753. Each scout returns −1753 before playing the capture. The C engine
+previously visited 190 nodes. Both engines now report **Qg1, +1067 cp,
+188 nodes**. This endgame is outside the standard 12-position suite,
+which still has **40 of 48 exact matches**.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
