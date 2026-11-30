@@ -4890,6 +4890,44 @@ and keeps the original distance for every older move. The focused C
 tests check all twelve entries above, a missing last move, and a king
 choosing between two quiet escapes.
 
+## Lesson 109 — How much of the quiet move list gets sorted?
+
+A cutoff ends the search of a position as soon as one move reaches beta.
+The order of the moves can therefore change the node count. In ordinary
+main search the reference spends less effort ordering quiet moves near
+the horizon. Its sorting threshold is `-3000 * depth`, where depth is
+the number of plies left to search at this node.
+
+Take six white pawn pushes from the starting position. Give them these
+ordering scores using the quiet history from Lesson 107.
+
+| Generated move | a3 | b3 | c3 | d3 | e3 | f3 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Score | −4480 | −3456 | −5120 | −3840 | −640 | −640 |
+
+At **depth one**, the first move, a3, starts the sorted part of the list
+regardless of its score. Of the five remaining moves, only e3 and f3
+reach the −3000 threshold. Each insertion leaves a slot in the array
+where the qualifying move used to be.
+
+| Step | Move order |
+| --- | --- |
+| Generated | a3 b3 c3 d3 e3 f3 |
+| Insert e3 ahead of a3. Move b3 into e3's old slot. | e3 a3 c3 d3 b3 f3 |
+| Insert f3 after the equally scored e3. Move c3 into f3's old slot. | e3 f3 a3 d3 b3 c3 |
+
+At **depth two**, the threshold falls to −6000. Every move qualifies,
+giving **e3 f3 b3 d3 a3 c3**. Both depths keep e3 ahead of f3.
+The lower-scoring moves remain available to search at both depths.
+
+In C, `order_quiet_moves` first puts the candidates in generation order.
+The variable `sorted_end` marks the last slot in the sorted part.
+King safety is checked after sorting because even a move that will be
+rejected can displace another candidate. The focused test includes a
+white king on e1 and a black rook attacking f1. A high history score for
+castling moves h4 to the back of the list. Castling through f1 is then
+rejected, and h4 keeps its new place.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

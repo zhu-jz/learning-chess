@@ -721,6 +721,14 @@ static void move_pieces(struct Position *position, struct Move move)
 /* Only piece placement matters here; turn and other metadata stay unchanged. */
 static int move_keeps_king_safe(const struct Position *position, struct Move move)
 {
+    if (move.rook_from >= 0) {
+        /* The king crosses the rook's destination before the rook moves. */
+        struct Position crossing = *position;
+        crossing.board[move.from] = EMPTY;
+        crossing.board[move.rook_to] = position->board[move.from];
+        if (is_square_attacked(&crossing, move.rook_to, 1 - position->side_to_move))
+            return 0;
+    }
     struct Position next = *position;
     move_pieces(&next, move);
     return is_in_check(&next, position->side_to_move) == 0;
@@ -852,8 +860,8 @@ static int find_en_passant_capture(const struct Position *position, int from, in
     return captured_square;
 }
 
-/* Prepare standard castling after checking the right, path, and the king's
-   starting and crossing squares. The caller tests the final board as usual. */
+/* Prepare castling when the path is empty and the king starts out of check.
+   The legality test checks the crossing square and the final board. */
 static int prepare_castling_move(const struct Position *position, struct Move *move)
 {
     int home_rank;
@@ -905,12 +913,6 @@ static int prepare_castling_move(const struct Position *position, struct Move *m
             return 0;
     }
     if (is_in_check(position, position->side_to_move) != 0)
-        return 0;
-
-    /* Test the crossing square with the king moved and the rook still home. */
-    struct Move crossing = *move;
-    crossing.to = move->from + step;
-    if (!move_keeps_king_safe(position, crossing))
         return 0;
 
     move->rook_from = rook_from;
@@ -1750,28 +1752,47 @@ static int ordinary_quiet_score(const struct Position *position, struct Move mov
 
 static int earlier_generated_move(const struct Position *position, struct Move a, struct Move b);
 
+static void order_by_generation(const struct Position *position, struct Move moves[], int count)
+{
+    for (int i = 1; i < count; i++) {
+        struct Move move = moves[i];
+        int j = i;
+        while (j > 0 && earlier_generated_move(position, move, moves[j - 1])) {
+            moves[j] = moves[j - 1];
+            j--;
+        }
+        moves[j] = move;
+    }
+}
+
 /* Score the quiet stage, including underpromotions, on the current board. */
 static void order_quiet_moves(const struct Position *position, struct Move moves[], int count,
-                              const struct MoveHints *hints, int ply)
+                              const struct MoveHints *hints, int ply, int depth)
 {
     int first_quiet = 0;
     while (first_quiet < count && in_capture_stage(position, moves[first_quiet]))
         first_quiet++;
     if (count - first_quiet < 2)
         return;
+    order_by_generation(position, moves + first_quiet, count - first_quiet);
     int threats[64];
     find_enemy_threats(position, threats);
+    /* Start the sorted prefix with the first generated quiet, whatever its score. */
+    int sorted_end = first_quiet;
+    int limit = -3000 * depth;
     for (int i = first_quiet + 1; i < count; i++) {
         struct Move move = moves[i];
         int score = ordinary_quiet_score(position, move, hints, ply, threats);
-        int j = i;
+        if (score < limit)
+            continue;
+        /* Fill the candidate's old slot with the move displaced by the prefix. */
+        sorted_end++;
+        moves[i] = moves[sorted_end];
+        int j = sorted_end;
         while (j > first_quiet) {
             struct Move before = moves[j - 1];
             int before_score = ordinary_quiet_score(position, before, hints, ply, threats);
-            if (before_score > score)
-                break;
-            /* Equal scores keep the order in which the reference generates quiets. */
-            if (before_score == score && !earlier_generated_move(position, move, before))
+            if (before_score >= score)
                 break;
             moves[j] = before;
             j--;
@@ -2251,19 +2272,6 @@ static void swap_moves(struct Move moves[], int a, int b)
     moves[b] = saved;
 }
 
-static void order_by_generation(const struct Position *position, struct Move moves[], int count)
-{
-    for (int i = 1; i < count; i++) {
-        struct Move move = moves[i];
-        int j = i;
-        while (j > 0 && earlier_generated_move(position, move, moves[j - 1])) {
-            moves[j] = moves[j - 1];
-            j--;
-        }
-        moves[j] = move;
-    }
-}
-
 /* Before testing pins, the reference generates only captures of a checker
    and interpositions when in single check. Mark those destination squares. */
 static int mark_check_targets(const struct Position *position, int target[64])
@@ -2378,10 +2386,11 @@ static int order_captures_first(const struct Position *position, struct Move mov
 }
 
 static int generate_main_moves(const struct Position *position, struct Move moves[],
-                               const struct MoveHints *hints)
+                               const struct MoveHints *hints, int ply, int depth)
 {
     int count = collect_moves(position, moves, 0);
     order_captures_first(position, moves, count, hints);
+    order_quiet_moves(position, moves, count, hints, ply, depth);
     int kept = 0;
     for (int i = 0; i < count; i++) {
         if (move_keeps_king_safe(position, moves[i]))
@@ -2807,8 +2816,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     if (in_check) {
         count = generate_ordered_evasions(position, moves, hints, replies);
     } else {
-        count = generate_main_moves(position, moves, hints);
-        order_quiet_moves(position, moves, count, hints, ply);
+        count = generate_main_moves(position, moves, hints, ply, depth);
         if (hints != NULL)
             order_quiet_replies(position, moves, count, hints->killers[ply], countermove);
         defer_losing_captures(position, moves, count, hints);
