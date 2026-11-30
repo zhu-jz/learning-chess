@@ -401,7 +401,7 @@ static void test_principal_variation_search(void)
        score. Its scout and full re-search share the already-played Qb1. */
     int success = negamax(&position, 1, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                           -1, &preferred, &history, &hints, &stats, &result);
-    assert(success && result.score == 300 && stats.nodes == 32);
+    assert(success && result.score == 300 && stats.nodes == 40);
     expect_move(result, "d1b1");
     check_pv(position, result, 0);
     assert(history.count == 1);
@@ -415,7 +415,7 @@ static void test_principal_variation_search(void)
     stats.deepest_pv_ply = 0;
     success = negamax(&position, 1, 0, PV_NODE, -INFINITE_SCORE, 200,
                       -1, &preferred, &history, &hints, &stats, &result);
-    assert(success && result.score == 300 && stats.nodes == 7);
+    assert(success && result.score == 300 && stats.nodes == 15);
     expect_move(result, "d1b1");
     assert(history.count == 1);
 
@@ -1713,7 +1713,7 @@ static void test_depth_after_alpha_improves(void)
     clear_move_hints(&hints);
     assert(negamax(&position, 3, 0, PV_NODE, -1000, 1000,
                    -1, &first, NULL, &hints, &stats, &result));
-    assert(result.score == 300 && stats.nodes == 35);
+    assert(result.score == 300 && stats.nodes == 39);
     expect_move(result, "d1b1");
     assert(find_table_entry(&table, &position)->depth == 1);
 }
@@ -2296,12 +2296,28 @@ static void test_evasion_ordering(void)
     assert(moves != NULL && is_in_check(&position, WHITE));
     int count = generate_moves(&position, moves);
     assert(count == 6);
-    order_evasions(&position, moves, count, &hints, NULL);
+    assert(generate_ordered_evasions(&position, moves, &hints, NULL) == count);
     /* The bishop takes the checker or blocks it. All four king steps
        still follow in their original order, even though their scores tie. */
     const char *expected[] = { "b5e8", "b5e2", "e1d1", "e1f1", "e1d2", "e1f2" };
     for (int i = 0; i < count; i++)
         expect_same_move(moves[i], legal_move_named(position, expected[i]));
+
+    /* Kxd2 jumps over Kd1 and Kf1. The swap leaves Kf1 ahead of Kd1. */
+    position = position_from_fen("7k/8/8/8/8/8/3p4/4K3", "w", "-");
+    count = generate_ordered_evasions(&position, moves, &hints, NULL);
+    const char *king_replies[] = { "e1d2", "e1f1", "e1d1", "e1e2", "e1f2" };
+    assert(count == 5);
+    for (int i = 0; i < count; i++)
+        expect_same_move(moves[i], legal_move_named(position, king_replies[i]));
+
+    /* A rook on d8 guards the pawn. Kxd2 still makes the same swap
+       before the legality test removes it from the search list. */
+    position = position_from_fen("3r3k/8/8/8/8/8/3p4/4K3", "w", "-");
+    count = generate_ordered_evasions(&position, moves, &hints, NULL);
+    assert(count == 4);
+    for (int i = 0; i < count; i++)
+        expect_same_move(moves[i], legal_move_named(position, king_replies[i + 1]));
 
     /* En passant can remove a checking pawn. Its empty destination must
        not put it behind a highly rated king escape. */
@@ -2310,6 +2326,10 @@ static void test_evasion_ordering(void)
     struct Move step = legal_move_named(position, "e4f4");
     hints.quiet_history[WHITE][step.from][step.to] = 127;
     assert(evasion_score(&position, ep, &hints, NULL) > evasion_score(&position, step, &hints, NULL));
+    count = generate_ordered_evasions(&position, moves, &hints, NULL);
+    assert(count == 8);
+    expect_same_move(moves[1], ep);
+    expect_same_move(moves[2], step);
     /* Promoting on d8 blocks the rook's check along the eighth rank.
        With no victim, choosing a queen adds no capture bonus. */
     position = position_from_fen("r6K/3P4/8/8/8/8/8/7k", "w", "-");
@@ -2317,6 +2337,11 @@ static void test_evasion_ordering(void)
     step = legal_move_named(position, "h8g7");
     hints.quiet_history[WHITE][step.from][step.to] = 1;
     assert(evasion_score(&position, block, &hints, NULL) < evasion_score(&position, step, &hints, NULL));
+    const char *blocks[] = { "h8g7", "d7d8r", "d7d8b", "d7d8n", "d7d8q", "h8h7" };
+    count = generate_ordered_evasions(&position, moves, &hints, NULL);
+    assert(count == 6);
+    for (int i = 0; i < count; i++)
+        expect_same_move(moves[i], legal_move_named(position, blocks[i]));
     free(moves);
 }
 
@@ -3014,7 +3039,7 @@ static void test_history_penalties(void)
     struct SearchResult result;
     int success = negamax(&position, 1, 0, PV_NODE, -INFINITE_SCORE, 200,
                           -1, &preferred, NULL, &hints, &stats, &result);
-    assert(success && result.score == 300 && stats.nodes == 14);
+    assert(success && result.score == 300 && stats.nodes == 22);
     expect_move(result, "d1b1");
     for (int color = 0; color < 2; color++) {
         for (int from = 0; from < 64; from++) {

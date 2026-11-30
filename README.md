@@ -4743,6 +4743,38 @@ At depth two in Kiwipete, both engines now report **+74 cp** and the
 line `e2a6 b4c3 d2c3`. C visits **194 nodes** and the reference visits
 **196**. The full comparison remains at **33 of 48 exact results**.
 
+## Lesson 105 — How can an illegal capture change the order of two king moves?
+
+Put White's king on e1, Black's pawn on d2, and Black's king on h8.
+The pawn checks White. The generator lists the five king moves in square
+order. With fresh histories the four quiet moves have equal scores.
+
+| Step | King moves in order |
+| --- | --- |
+| Generate candidates | Kd1, Kf1, Kxd2, Ke2, Kf2 |
+| Swap the highest-scoring move into the first slot | Kxd2, Kf1, Kd1, Ke2, Kf2 |
+
+Kxd2 scores highest because it takes the checking pawn. The swap puts
+Kd1 in the slot Kxd2 just left. When the picker looks for the next move,
+Kf1 is now the first of the tied quiet moves.
+
+Now add a black rook on d8. The same five candidates receive the same
+scores, so the picker makes the same swap. The legality test then rejects
+Kxd2 because the rook attacks d2. The search tries **Kf1, Kd1, Ke2,
+Kf2**. Filtering out Kxd2 before ranking would have left Kd1 first.
+
+In C, main search and quiescence both use `generate_ordered_evasions`
+when the side to move is in check. It starts in the reference's generation
+order. At each slot it selects the first remaining move with the highest
+score, swaps it into place, and keeps it if the king is safe. Only the
+replies that search actually plays contribute to the node count.
+
+The fixed-depth suite now has **38 of 48 exact results**, up from 33.
+The five new matches are the King's Gambit at depths one through three
+and the queen-recapture position at depths one and two. In Kiwipete the
+engines now play the same first 147 moves of the depth-two search.
+C finishes at 194 nodes and the reference at 196.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

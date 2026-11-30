@@ -1364,7 +1364,7 @@ class UciTests(unittest.TestCase):
         self.expect("bestmove e2e4")
         # Visit another board, then return to the starting pawn structure.
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
-        self.expect_search(3, "cp", 217, "d1f1", nodes=110)
+        self.expect_search(3, "cp", 217, "d1f1", nodes=115)
         self.send("position startpos\ngo depth 1\n")
         self.assertEqual(self.read_search_info(1), ("cp", 119, 40, ["e2e4"]))
         self.expect("bestmove e2e4")
@@ -1550,7 +1550,7 @@ class UciTests(unittest.TestCase):
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
         # Quiescence sees exd5 beyond the horizon and rejects Qxd5 already
         # at depth one, instead of stopping after the apparent rook gain.
-        self.expect_search(1, "cp", 210, "d1f1", nodes=58)
+        self.expect_search(1, "cp", 210, "d1f1", nodes=63)
         self.expect_search(2, "cp", 210, "d1f1")
         self.send("quit\n")
         self.expect_exit()
@@ -1698,7 +1698,7 @@ class UciTests(unittest.TestCase):
         cycle = "b1a3 h8g8 a3b1 g8h8"
         for moves, score in [("", -61), (" moves " + cycle, -60)]:
             self.send(base + moves + "\n")
-            self.expect_search(1, "cp", score, "b1c3", nodes=42)
+            self.expect_search(1, "cp", score, "b1c3", nodes=43)
         self.send(base + " moves " + cycle + " " + cycle + "\n")
         for nodes in [22, 19]:
             self.expect_search(3, "cp", 0, "b1a3", nodes=nodes)
@@ -1706,7 +1706,7 @@ class UciTests(unittest.TestCase):
                               halfmove=8, fullmove=5)
         # The same board and clocks in FEN do not supply the preceding moves.
         self.send("ucinewgame\nposition fen 4r2k/8/8/8/8/8/8/KN6 w - - 8 5\n")
-        self.expect_search(1, "cp", -59, "b1c3", nodes=42)
+        self.expect_search(1, "cp", -59, "b1c3", nodes=43)
         self.send("position startpos\n")
         self.expect_search(2, "cp", 87, "e2e4", nodes=56)
         self.send("quit\n")

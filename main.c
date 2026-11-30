@@ -1492,22 +1492,6 @@ static int evasion_score(const struct Position *position, struct Move move,
     return quiet_move_score(position, move, hints, replies, NULL);
 }
 
-/* Keep every legal escape, including blocks and non-capturing promotions. */
-static void order_evasions(const struct Position *position, struct Move moves[], int count,
-                           const struct MoveHints *hints, const struct ReplyHistory *replies)
-{
-    for (int i = 1; i < count; i++) {
-        struct Move move = moves[i];
-        int score = evasion_score(position, move, hints, replies);
-        int j = i;
-        while (j > 0 && evasion_score(position, moves[j - 1], hints, replies) < score) {
-            moves[j] = moves[j - 1];
-            j--;
-        }
-        moves[j] = move;
-    }
-}
-
 static int is_quiet_move(const struct Position *position, struct Move move)
 {
     return position->board[move.to] == EMPTY
@@ -2326,21 +2310,97 @@ static void order_by_generation(const struct Position *position, struct Move mov
     }
 }
 
-/* Take the first maximum. The move it displaces goes to its old slot and
-   can therefore end up behind another capture with the same score. */
-static void pick_best_capture(const struct Position *position, struct Move moves[], int first,
-                              int count, const struct MoveHints *hints)
+/* Before testing pins, the reference generates only captures of a checker
+   and interpositions when in single check. Mark those destination squares. */
+static int mark_check_targets(const struct Position *position, int target[64])
+{
+    int king = find_king(position, position->side_to_move);
+    int checks = 0;
+    for (int from = 0; from < 64; from++) {
+        if (piece_color(position->board[from]) != 1 - position->side_to_move
+            || !piece_attacks_square(position, from, king))
+            continue;
+        checks++;
+        target[from] = 1;
+        int type = piece_type(position->board[from]);
+        if (type == WHITE_BISHOP || type == WHITE_ROOK || type == WHITE_QUEEN) {
+            int files = abs(from % 8 - king % 8);
+            int ranks = abs(from / 8 - king / 8);
+            int distance = files > ranks ? files : ranks;
+            int step = (from - king) / distance;
+            for (int to = king + step; to != from; to += step)
+                target[to] = 1;
+        }
+    }
+    return checks;
+}
+
+static int collect_search_candidates(const struct Position *position, struct Move moves[])
+{
+    int count = collect_moves(position, moves, 0);
+    if (count <= 0)
+        return count;
+    int target[64] = { 0 };
+    int checks = mark_check_targets(position, target);
+    if (checks == 0)
+        return count;
+    int candidates = 0;
+    for (int i = 0; i < count; i++) {
+        struct Move move = moves[i];
+        if (piece_type(position->board[move.from]) != WHITE_KING) {
+            if (checks > 1)
+                continue;
+            if (move.en_passant_capture_square >= 0) {
+                /* If the last pawn push uncovered the check on its starting
+                   square, capturing it en passant leaves that square open. */
+                int forward = position->side_to_move == WHITE ? 8 : -8;
+                if (target[move.to + forward])
+                    continue;
+            } else if (!target[move.to]) {
+                continue;
+            }
+        }
+        moves[candidates++] = move;
+    }
+    return candidates;
+}
+
+/* Select the first highest score still in the list. The move displaced by
+   the swap can fall behind another move with the same score. */
+static void pick_tactical_move(const struct Position *position, struct Move moves[], int first,
+                               int count, int in_check, const struct MoveHints *hints,
+                               const struct ReplyHistory *replies)
 {
     int best = first;
-    int best_score = capture_score(position, moves[first], hints);
-    for (int i = first + 1; i < count; i++) {
-        int score = capture_score(position, moves[i], hints);
+    int best_score = INT_MIN;
+    for (int i = first; i < count; i++) {
+        int score;
+        if (in_check)
+            score = evasion_score(position, moves[i], hints, replies);
+        else
+            score = capture_score(position, moves[i], hints);
         if (score > best_score) {
             best = i;
             best_score = score;
         }
     }
     swap_moves(moves, first, best);
+}
+
+/* An unsafe king step still occupies a slot while the picker ranks
+   replies to check. Test its legality only after making the swap. */
+static int generate_ordered_evasions(const struct Position *position, struct Move moves[],
+                                     const struct MoveHints *hints, const struct ReplyHistory *replies)
+{
+    int count = collect_search_candidates(position, moves);
+    order_by_generation(position, moves, count);
+    int kept = 0;
+    for (int first = 0; first < count; first++) {
+        pick_tactical_move(position, moves, first, count, 1, hints, replies);
+        if (move_keeps_king_safe(position, moves[first]))
+            moves[kept++] = moves[first];
+    }
+    return kept;
 }
 
 /* The reference scores all captures before it checks pins or the recapture
@@ -2362,7 +2422,7 @@ static int generate_quiescence_moves(const struct Position *position, struct Mov
 
     int kept = 0;
     for (int i = 0; i < captures; i++) {
-        pick_best_capture(position, moves, i, captures, hints);
+        pick_tactical_move(position, moves, i, captures, 0, hints, NULL);
         struct Move move = moves[i];
         if (depth <= RECAPTURES_ONLY && move.to != previous_to
             && (preferred == NULL || !same_move(move, *preferred)))
@@ -2388,7 +2448,7 @@ static int generate_quiescence_moves(const struct Position *position, struct Mov
 }
 
 /* The common node entry has already checked for mate, draws and the ply limit.
-   Use its legal list for evasions or reuse the buffer to order captures before testing pins. */
+   Reuse its move buffer to order candidates before testing king safety. */
 static int quiescence(const struct Position *position, struct Move moves[], int count,
                       int depth, int ply, int node_type, int alpha, int beta, int in_check,
                       int uncorrected_eval, int previous_to, const struct Move *preferred,
@@ -2425,7 +2485,7 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
         replies = hints->replies_at_ply[ply];
     }
     if (in_check) {
-        order_evasions(position, moves, count, hints, replies);
+        count = generate_ordered_evasions(position, moves, hints, replies);
         search_move_first(moves, count, preferred);
     } else {
         count = generate_quiescence_moves(position, moves, depth, previous_to, preferred, hints);
@@ -2768,7 +2828,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             four_plies_back = hints->replies_at_ply[ply - 3];
     }
     if (in_check) {
-        order_evasions(position, moves, count, hints, replies);
+        count = generate_ordered_evasions(position, moves, hints, replies);
     } else {
         order_moves(position, moves, count, hints);
         order_quiet_moves(position, moves, count, hints, replies, two_plies_back);
@@ -3075,63 +3135,17 @@ static int earlier_generated_move(const struct Position *position, struct Move a
     return a.promotion > b.promotion; /* Queen, rook, bishop, knight. */
 }
 
-/* Before testing pins, the reference generates only captures of a checker
-   and interpositions when in single check. Mark those destination squares. */
-static int root_check_targets(const struct Position *position, int target[64])
-{
-    int king = find_king(position, position->side_to_move);
-    int checks = 0;
-    for (int from = 0; from < 64; from++) {
-        if (piece_color(position->board[from]) != 1 - position->side_to_move
-            || !piece_attacks_square(position, from, king))
-            continue;
-        checks++;
-        target[from] = 1;
-        int type = piece_type(position->board[from]);
-        if (type == WHITE_BISHOP || type == WHITE_ROOK || type == WHITE_QUEEN) {
-            int files = abs(from % 8 - king % 8);
-            int ranks = abs(from / 8 - king / 8);
-            int distance = files > ranks ? files : ranks;
-            int step = (from - king) / distance;
-            for (int to = king + step; to != from; to += step)
-                target[to] = 1;
-        }
-    }
-    return checks;
-}
-
 static int first_root_move(const struct Position *position, struct Move *first)
 {
     struct Move moves[MAX_MOVES];
-    int count = collect_moves(position, moves, 0);
-    if (count <= 0)
+    int candidates = collect_search_candidates(position, moves);
+    if (candidates <= 0)
         return 0;
-    int target[64] = { 0 };
-    int checks = root_check_targets(position, target);
-    int earliest = -1;
-    int candidates = 0;
-    for (int i = 0; i < count; i++) {
-        struct Move move = moves[i];
-        if (checks && piece_type(position->board[move.from]) != WHITE_KING) {
-            if (checks > 1)
-                continue;
-            if (move.en_passant_capture_square >= 0) {
-                /* If the last pawn push uncovered the check on its starting
-                   square, capturing it en passant leaves that square open. */
-                int forward = position->side_to_move == WHITE ? 8 : -8;
-                if (target[move.to + forward])
-                    continue;
-            } else if (!target[move.to]) {
-                continue;
-            }
-        }
-        moves[candidates] = move;
-        if (earliest < 0 || earlier_generated_move(position, move, moves[earliest]))
-            earliest = candidates;
-        candidates++;
+    int earliest = 0;
+    for (int i = 1; i < candidates; i++) {
+        if (earlier_generated_move(position, moves[i], moves[earliest]))
+            earliest = i;
     }
-    if (earliest < 0)
-        return 0;
     if (move_keeps_king_safe(position, moves[earliest])) {
         *first = moves[earliest];
         return 1;
