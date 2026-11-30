@@ -215,6 +215,71 @@ static void test_repetition_after_null_move(void)
     }
 }
 
+static void test_upcoming_repetition(void)
+{
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KN2R3", "w", "-");
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &position);
+    prepare_repetition_history(&history);
+    const char *moves[] = { "b1a3", "h8g8", "a3b1", "g8h8" };
+    for (int i = 0; i < 4; i++) {
+        assert(play_uci_move(&position, moves[i]));
+        append_search_position(&history, &position);
+        /* At ply three, ...Kh8 would reach the unique root. At ply four,
+           Na3 would reach the eligible position after White's first move. */
+        assert(has_upcoming_repetition(&position, &history, i + 1) == (i == 3));
+    }
+    assert(!is_repetition(&position, &history));
+
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    /* Test the main search, its horizon, and a recursive quiescence visit.
+       The cutoff consumes no move and produces no principal variation. */
+    for (int depth = 1; depth >= -1; depth--) {
+        for (unsigned long long nodes = 8; nodes <= 9; nodes++) {
+            stats.nodes = nodes;
+            assert(negamax(&position, depth, 4, PV_NODE, -2, -1,
+                           -1, NULL, &history, NULL, &stats, &result));
+            assert(result.score == (nodes == 8 ? -1 : 1));
+            assert(stats.nodes == nodes && result.pv_length == 0);
+            assert(stats.deepest_pv_ply == 0);
+        }
+    }
+    /* With room above the draw estimate, White can seek a winning score. */
+    assert(negamax(&position, 1, 4, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   -1, NULL, &history, NULL, &stats, &result));
+    assert(result.score > 1 && result.pv_length > 0 && stats.nodes > 9);
+    assert(history.count == 5);
+}
+
+static void test_cycle_piece_color_and_path(void)
+{
+    struct Position position = position_from_fen("8/7k/8/8/8/8/4R3/K7", "b", "-");
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &position);
+    prepare_repetition_history(&history);
+    const char *moves[] = { "h7h8", "e2d2", "h8g8", "d2c2", "g8h8", "c2b2" };
+    for (int i = 0; i < 6; i++) {
+        assert(play_uci_move(&position, moves[i]));
+        append_search_position(&history, &position);
+    }
+    /* The kings are back where they stood after ...Kh8. Only the white
+       rook moved. Black can use that pattern strictly below the root. */
+    assert(has_upcoming_repetition(&position, &history, 6));
+    assert(!has_upcoming_repetition(&position, &history, 5));
+    position.repetition_plies = 4;
+    assert(!has_upcoming_repetition(&position, &history, 6));
+
+    /* Add the same pawn to both boards, between b2 and e2. The two
+       changed squares still identify a rook, but its path is blocked. */
+    struct Position earlier = history.positions[1];
+    assert(cycle_piece(&position, &earlier) == WHITE_ROOK);
+    int d2 = 8 + 3;
+    position.board[d2] = WHITE_PAWN;
+    earlier.board[d2] = WHITE_PAWN;
+    assert(cycle_piece(&position, &earlier) == EMPTY);
+}
+
 static void test_repetition(void)
 {
     struct Position a = position_from_fen("4r2k/8/8/8/8/8/8/KN6", "w", "-");
@@ -3664,6 +3729,8 @@ int main(void)
 
     test_nnue_output();
     test_repetition();
+    test_upcoming_repetition();
+    test_cycle_piece_color_and_path();
     test_null_move();
     test_repetition_after_null_move();
     test_selective_depth();

@@ -1718,6 +1718,16 @@ class UciTests(unittest.TestCase):
         self.send("quit\n")
         self.expect_exit()
 
+    def test_upcoming_repetition_at_depth_four(self):
+        self.send("position fen 7k/8/8/8/8/8/8/KN2R3 w - - 0 1 moves b1a3 h8g8 a3b1 g8h8\n")
+        self.send("go depth 4\n")
+        for depth in range(1, 4):
+            self.read_search_info(depth)
+        self.assertEqual(self.read_search_info(4), ("cp", 572, 213, ["a1b2", "h8h7", "b1c3"]))
+        self.expect("bestmove a1b2")
+        self.send("quit\n")
+        self.expect_exit()
+
     def test_invalid_position_preserves_repetition_history(self):
         base = "position fen 4r2k/8/8/8/8/8/8/KN6 w - - 0 1"
         cycle = "b1a3 h8g8 a3b1 g8h8"

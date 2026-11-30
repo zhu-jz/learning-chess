@@ -1123,7 +1123,7 @@ static void read_perft_command(const struct Position *position)
 
 /* Match the reference's en passant key: an attacking pawn is enough,
    including a pinned pawn. A target with no attacking pawn is ignored. */
-static int repetition_ep_square(const struct Position *position)
+static int repetition_ep_file(const struct Position *position)
 {
     if (position->en_passant_square == -1)
         return -1;
@@ -1131,9 +1131,19 @@ static int repetition_ep_square(const struct Position *position)
     for (int square = 0; square < 64; square++) {
         if (position->board[square] == pawn
             && piece_attacks_square(position, square, position->en_passant_square))
-            return position->en_passant_square;
+            return position->en_passant_square % 8;
     }
     return -1;
+}
+
+static int same_repetition_rights(const struct Position *a, const struct Position *b)
+{
+    for (int right = 0; right < 4; right++) {
+        if (a->castling[right] != b->castling[right])
+            return 0;
+    }
+    /* Clocks do not change the position's repetition identity. */
+    return repetition_ep_file(a) == repetition_ep_file(b);
 }
 
 static int same_repetition_position(const struct Position *a, const struct Position *b)
@@ -1144,12 +1154,7 @@ static int same_repetition_position(const struct Position *a, const struct Posit
         if (a->board[square] != b->board[square])
             return 0;
     }
-    for (int right = 0; right < 4; right++) {
-        if (a->castling[right] != b->castling[right])
-            return 0;
-    }
-    /* Clocks do not change the position's repetition identity. */
-    return repetition_ep_square(a) == repetition_ep_square(b);
+    return same_repetition_rights(a, b);
 }
 
 static void prepare_repetition_history(struct PositionHistory *history)
@@ -1177,6 +1182,51 @@ static int is_repetition(const struct Position *position, const struct PositionH
     for (int i = current - 4; i >= 0 && current - i <= position->repetition_plies; i -= 2) {
         if (history->can_repeat[i]
             && same_repetition_position(position, &history->positions[i]))
+            return 1;
+    }
+    return 0;
+}
+
+/* Which piece could slide, step, or jump back to its earlier square?
+   A reversible move leaves every other piece and both players' rights alone. */
+static int cycle_piece(const struct Position *now, const struct Position *earlier)
+{
+    if (now->side_to_move == earlier->side_to_move || !same_repetition_rights(now, earlier))
+        return EMPTY;
+    int from = -1;
+    int to = -1;
+    for (int square = 0; square < 64; square++) {
+        if (now->board[square] == earlier->board[square])
+            continue;
+        if (earlier->board[square] == EMPTY && from == -1)
+            from = square;
+        else if (now->board[square] == EMPTY && to == -1)
+            to = square;
+        else
+            return EMPTY;
+    }
+    if (from == -1 || to == -1)
+        return EMPTY;
+    int piece = now->board[from];
+    if (piece != earlier->board[to] || piece_type(piece) == WHITE_PAWN)
+        return EMPTY;
+    return piece_attacks_square(now, from, to) ? piece : EMPTY;
+}
+
+static int has_upcoming_repetition(const struct Position *position,
+                                   const struct PositionHistory *history, int ply)
+{
+    if (history == NULL)
+        return 0;
+    int current = history->count - 1;
+    for (int distance = 3; distance <= current && distance <= position->repetition_plies; distance += 2) {
+        int earlier = current - distance;
+        if (!history->can_repeat[earlier])
+            continue;
+        int piece = cycle_piece(position, &history->positions[earlier]);
+        /* Within the search line either color signals a cycle. At or
+           before the root, the side to move must own the returning piece. */
+        if (piece != EMPTY && (distance < ply || piece_color(piece) == position->side_to_move))
             return 1;
     }
     return 0;
@@ -1981,13 +2031,18 @@ static int score_with_table_bound(const struct TranspositionEntry *entry,
     return static_eval;
 }
 
+static int draw_estimate(unsigned long long nodes)
+{
+    return nodes % 2 == 0 ? -1 : 1;
+}
+
 /* Early pruning decisions use the same table-adjusted estimate. */
 static int pruning_estimate(const struct TranspositionEntry *entry, const struct Position *position,
                             int ply, int static_eval, unsigned long long nodes)
 {
     /* A zero on a table hit uses the reference's alternating draw estimate. */
     if (entry != NULL && static_eval == 0)
-        static_eval = nodes % 2 == 0 ? -1 : 1;
+        static_eval = draw_estimate(nodes);
     return score_with_table_bound(entry, position, ply, static_eval);
 }
 
@@ -2602,12 +2657,10 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
 /* Scores belong to the side to move. Alpha is the threshold to improve;
    beta is the threshold where the caller can reject this branch.
    Both searches enter here for terminal checks and a fresh legal move list. */
-static int negamax(const struct Position *position, int depth, int ply, int node_type,
-                   int alpha, int beta,
-                   int previous_to, const struct Move *preferred,
-                   struct PositionHistory *history,
-                   struct MoveHints *hints,
-                   struct SearchStats *stats, struct SearchResult *result)
+static int search_window(const struct Position *position, int depth, int ply, int node_type,
+                         int alpha, int beta, int previous_to, const struct Move *preferred,
+                         struct PositionHistory *history, struct MoveHints *hints,
+                         struct SearchStats *stats, struct SearchResult *result)
 {
     if (depth > 0 && node_type == PV_NODE && ply > stats->deepest_pv_ply) {
         stats->deepest_pv_ply = ply;
@@ -2776,11 +2829,12 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         if (depth > 0 && node_type != PV_NODE) {
             int estimate = pruning_estimate(entry, position, ply, static_eval, stats->nodes);
             int improving = static_eval > earlier_eval;
-            /* Razoring can hand a low estimate to quiescence. */
+            /* Razoring enters quiescence on this same board. We have
+               already checked for a cycle on entry to this node. */
             if (estimate < alpha - 469 - 307 * depth * depth) {
                 free(moves);
-                return negamax(position, 0, ply, SCOUT_NODE, alpha - 1, alpha,
-                               previous_to, preferred, history, hints, stats, result);
+                return search_window(position, 0, ply, SCOUT_NODE, alpha - 1, alpha,
+                                     previous_to, preferred, history, hints, stats, result);
             }
             /* A high estimate can finish this scout without playing a move. */
             if (ply > 0 && !stats->pv_at_ply[ply] && depth < 8
@@ -3127,6 +3181,25 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
     free(moves);
     return 1;
+}
+
+static int negamax(const struct Position *position, int depth, int ply, int node_type,
+                   int alpha, int beta, int previous_to, const struct Move *preferred,
+                   struct PositionHistory *history, struct MoveHints *hints,
+                   struct SearchStats *stats, struct SearchResult *result)
+{
+    if (alpha < 0 && position->repetition_plies >= 3 && !(ply == 0 && node_type == PV_NODE)
+        && has_upcoming_repetition(position, history, ply)) {
+        alpha = draw_estimate(stats->nodes);
+        if (alpha >= beta) {
+            result->score = alpha;
+            result->pv_length = 0;
+            result->selective_depth = 0;
+            return 1;
+        }
+    }
+    return search_window(position, depth, ply, node_type, alpha, beta,
+                         previous_to, preferred, history, hints, stats, result);
 }
 
 static void print_search_info(int depth, const struct SearchResult *result,

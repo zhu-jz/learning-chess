@@ -5129,6 +5129,43 @@ The change can still affect a UCI search. After **1.e4 c5 2.Nf3 d6
 visits **506 nodes**, up from 420. The reference chooses **Na3** in
 **410 nodes** on that position.
 
+## Lesson 115 — When can the search see a repetition coming?
+
+Put White's king on a1, knight on b1, and rook on e1, with Black's king
+on h8. Start a search here and follow **1.Na3 Kg8 2.Nb1 Kh8**. White
+can now play Na3 again. The search has already seen the resulting board
+after 1.Na3. One ply earlier, Black's ...Kh8 would have returned to the
+root, which had occurred only once and was therefore ineligible.
+
+The reference finds this pattern using position keys and a table of
+reversible moves. In C, `has_upcoming_repetition` looks back 3, 5, 7,
+and more plies through eligible positions. The distance is odd because
+the next move will change whose turn it is. For each earlier board,
+`cycle_piece` looks for one non-pawn piece on a different square, with
+matching castling and en passant rights and a clear path back. It checks
+move geometry and skips king-safety testing. If the earlier board is at
+or before the root, the piece must belong to the side to move. Strictly
+below the root, the reference accepts either color.
+
+Below the root, a cycle can raise a negative alpha. With eight nodes
+visited, the draw estimate is −1. With nine, it is +1. In the test
+window from −2 to −1, either score reaches beta, so the search can
+return before playing another move. A wider window leaves White free
+to search for a win with the extra rook and knight.
+
+To see the effect through UCI, supply the four moves as game history,
+then start a fresh depth-four search.
+
+```text
+position fen 7k/8/8/8/8/8/8/KN2R3 w - - 0 1 moves b1a3 h8g8 a3b1 g8h8
+go depth 4
+```
+
+Both engines choose **Kb2** at **+572 cp**, with the line **Kb2 Kh7 Nc3**.
+The previous lesson visited **220 nodes**. This lesson and the reference
+visit **213**. The standard comparison still matches **40 of 48** results
+across depths one through four.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
