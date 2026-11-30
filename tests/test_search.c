@@ -539,7 +539,7 @@ static void test_first_root_cutoff(void)
     clear_move_hints(&hints);
     hints.quiet_history[WHITE][moves[0].from][moves[0].to] = 1;
     struct Move pair[] = { queen_move, moves[0] };
-    order_quiet_moves(&root, pair, 2, &hints, NULL, NULL);
+    order_quiet_moves(&root, pair, 2, &hints, 0);
     expect_same_move(pair[0], moves[0]);
 }
 
@@ -1979,7 +1979,7 @@ static void test_promotion_stages(void)
     assert(count == (int)(sizeof expected / sizeof expected[0]));
     clear_move_hints(&hints);
     order_captures_first(&position, moves, count, &hints);
-    order_quiet_moves(&position, moves, count, &hints, NULL, NULL);
+    order_quiet_moves(&position, moves, count, &hints, 0);
     defer_losing_captures(&position, moves, count, &hints);
     for (int i = 0; i < count; i++)
         expect_same_move(moves[i], legal_move_named(position, expected[i]));
@@ -1991,7 +1991,7 @@ static void test_promotion_stages(void)
     hints.quiet_history[WHITE][c7][c8] = 1;
     hints.capture_history[WHITE_PAWN][c8][EMPTY] = -32;
     order_captures_first(&position, moves, count, &hints);
-    order_quiet_moves(&position, moves, count, &hints, NULL, NULL);
+    order_quiet_moves(&position, moves, count, &hints, 0);
     defer_losing_captures(&position, moves, count, &hints);
     expect_same_move(moves[1], legal_move_named(position, "c7c8r"));
     expect_same_move(moves[2], legal_move_named(position, "c7c8b"));
@@ -2051,7 +2051,7 @@ static void test_main_capture_stages(void)
     expect_same_move(moves[1], guarded_pawn);
     expect_same_move(moves[2], free_pawn);
 
-    order_quiet_moves(&position, moves, count, NULL, NULL, NULL);
+    order_quiet_moves(&position, moves, count, NULL, 0);
     defer_losing_captures(&position, moves, count, NULL);
     expect_same_move(moves[0], queen);
     expect_same_move(moves[1], free_pawn);
@@ -2507,6 +2507,60 @@ static void test_two_plies_back(void)
     assert(last->score[WHITE_PAWN][a3.to] == -11 && older->score[WHITE_PAWN][a3.to] == -12);
 }
 
+static void test_older_quiet_replies(void)
+{
+    struct Position position;
+    set_start_position(&position);
+    clear_move_hints(&hints);
+    struct SearchStats stats = { 0 };
+    const char *line[] = { "g1f3", "g8f6", "b1c3", "b8c6", "f3g1", "f6g8" };
+    struct ReplyHistory *after[6];
+    int previous_to = -1;
+    for (int ply = 0; ply < 6; ply++) {
+        struct Move move = legal_move_named(position, line[ply]);
+        int piece = position.board[move.from];
+        after[ply] = &hints.continuation[piece][move.to];
+        struct Position child = position;
+        assert(apply_move(&child, move));
+        assert(enter_search_child(&position, move, &child, ply, NULL, &hints, &stats));
+        position = child;
+        previous_to = move.to;
+    }
+    struct Move a3 = legal_move_named(position, "a2a3");
+    struct Move h3 = legal_move_named(position, "h2h3");
+    int threats[64];
+    find_enemy_threats(&position, threats);
+
+    /* The two recent moves favor a3. The third and fifth moves back
+       have large entries so an accidental read would change the winner. */
+    after[5]->score[WHITE_PAWN][a3.to] = 2;
+    after[4]->score[WHITE_PAWN][a3.to] = 1;
+    after[3]->score[WHITE_PAWN][a3.to] = 100;
+    after[1]->score[WHITE_PAWN][a3.to] = 100;
+    after[2]->score[WHITE_PAWN][h3.to] = 3;
+    assert(ordinary_quiet_score(&position, a3, &hints, 6, threats) == 640);
+    assert(ordinary_quiet_score(&position, h3, &hints, 6, threats) == 384);
+    struct Move pair[] = { h3, a3 };
+    order_quiet_moves(&position, pair, 2, &hints, 6);
+    expect_same_move(pair[0], a3);
+
+    /* Nf3 six plies ago supplies the extra three points for h3. */
+    after[0]->score[WHITE_PAWN][h3.to] = 3;
+    assert(ordinary_quiet_score(&position, h3, &hints, 6, threats) == 768);
+    /* A missing last row costs two points. The older rows still count. */
+    hints.replies_at_ply[6] = NULL;
+    assert(ordinary_quiet_score(&position, a3, &hints, 6, threats) == -128);
+    assert(ordinary_quiet_score(&position, h3, &hints, 6, threats) == 512);
+    hints.replies_at_ply[6] = after[5];
+
+    /* With equal material the first quiet move reaches beta. */
+    struct SearchResult result;
+    assert(negamax(&position, 1, 6, SCOUT_NODE, -1, 0, previous_to, NULL,
+                   NULL, &hints, &stats, &result));
+    assert(result.score == 0);
+    expect_move(result, "h2h3");
+}
+
 static void test_quiet_escape_bonus(void)
 {
     /* ...e5 attacks the knight on d4. Nb3 steps into the a4 pawn's
@@ -2519,10 +2573,10 @@ static void test_quiet_escape_bonus(void)
     /* 112 history points are worth 14336; 113 are worth 14464.
        The escape bonus falls between them and is not a forced priority. */
     hints.quiet_history[WHITE][b3.from][b3.to] = 112;
-    order_quiet_moves(&position, moves, 2, &hints, NULL, NULL);
+    order_quiet_moves(&position, moves, 2, &hints, 0);
     expect_same_move(moves[0], f3);
     hints.quiet_history[WHITE][b3.from][b3.to] = 113;
-    order_quiet_moves(&position, moves, 2, &hints, NULL, NULL);
+    order_quiet_moves(&position, moves, 2, &hints, 0);
     expect_same_move(moves[0], b3);
 
     assert(escape_bonus(BLACK_QUEEN, ROOK_THREAT, NO_THREAT) == 51700);
@@ -2539,7 +2593,7 @@ static void test_quiet_escape_bonus(void)
     struct Move d6 = legal_move_named(position, "d5d6");
     int threats[64];
     find_enemy_threats(&position, threats);
-    assert(ordinary_quiet_score(&position, d6, NULL, NULL, NULL, threats) == 51700);
+    assert(ordinary_quiet_score(&position, d6, NULL, 0, threats) == 51700 - 5 * 128);
 }
 
 static void test_killer_ordering(void)
@@ -2978,7 +3032,7 @@ static void test_quiet_history(void)
     int count = generate_moves(&position, moves);
     assert(count > 4);
     order_captures_first(&position, moves, count, NULL);
-    order_quiet_moves(&position, moves, count, &hints, NULL, NULL);
+    order_quiet_moves(&position, moves, count, &hints, 0);
     expect_same_move(moves[0], capture);
     expect_same_move(moves[1], best_quiet);
     expect_same_move(moves[2], tie_a);
@@ -3001,7 +3055,7 @@ static void test_quiet_history(void)
     expect_same_move(moves[1], capture);
     expect_same_move(moves[2], tie_b);
     expect_same_move(moves[3], best_quiet);
-    order_quiet_moves(&position, moves, 0, &hints, NULL, NULL);
+    order_quiet_moves(&position, moves, 0, &hints, 0);
     free(moves);
 
     /* Castling uses the king's and rook's starting squares in move history. */
@@ -3053,7 +3107,7 @@ static void test_history_penalties(void)
     int count = generate_moves(&position, moves);
     assert(count == 20);
     order_captures_first(&position, moves, count, NULL);
-    order_quiet_moves(&position, moves, count, &hints, NULL, NULL);
+    order_quiet_moves(&position, moves, count, &hints, 0);
     expect_same_move(moves[0], pawn);
     expect_same_move(moves[1], legal_move_named(position, "a2a3"));
     expect_same_move(moves[count - 2], a);
@@ -3378,6 +3432,7 @@ int main(void)
     test_previous_move_evasions();
     test_previous_move_quiets();
     test_two_plies_back();
+    test_older_quiet_replies();
     test_quiet_escape_bonus();
     test_killer_ordering();
     test_killer_search();

@@ -4814,6 +4814,44 @@ position fen 7k/8/2p5/1p1p4/2P5/8/8/K7 w - - 0 1
 go depth 2
 ```
 
+## Lesson 107 — How far back does a quiet move look?
+
+Suppose the search reaches **1.Nf3 Nf6 2.Nc3 Nc6 3.Ng1 Ng8**.
+White can play a3 or h3. Both are quiet pawn moves. Neither earns a
+bonus for escaping an attack. What would make the picker try h3 first?
+
+Each move on the search path identifies a history row by the piece
+that moved and its destination. Within that row, the picker looks up
+the candidate's piece and destination. For h3 it reads the entry for
+a white pawn going to h3. The following example uses deliberately
+chosen entries so the arithmetic is easy to check.
+
+| Earlier move | Plies back | Weight | Entry for a3 | Entry for h3 |
+| --- | ---: | ---: | ---: | ---: |
+| Black's Ng8 | 1 | 2 | 2 | 0 |
+| White's Ng1 | 2 | 1 | 1 | 0 |
+| White's Nc3 | 4 | 1 | 0 | 3 |
+| White's Nf3 | 6 | 1 | 0 | 3 |
+
+The general quiet-history entry is zero for both candidates here. For
+a3, the two recent moves contribute **2 × 2 + 1 = 5**. For h3, the
+two older moves contribute **3 + 3 = 6**. Each point counts for 128
+move-ordering units, giving **640 for a3** and **768 for h3**. Set the
+six-ply entry to zero and h3 falls to 384. Both engines then rank a3
+first. These scores decide which move to search first. The search
+itself still decides the chess score.
+
+In C, `enter_search_child` records the row for the move just played.
+At ply six the row at index six belongs to Black's Ng8, and the row at
+index one belongs to White's Nf3. `ordinary_quiet_score` reads the
+rows one, two, four, and six plies back. An unavailable row contributes
+−1 before weighting, as it does in the reference. At the root, the four
+missing rows therefore contribute the same −640 to every quiet move.
+
+The focused search test reaches ply six directly and checks that h3 is
+searched first with the entries above. The ordinary UCI comparison covers
+depths one through four and still has **38 of 48 exact results**.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

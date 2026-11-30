@@ -1423,21 +1423,12 @@ static int history_destination(struct Move move)
     return move.to;
 }
 
-/* For ordinary quiet moves and quiet escapes, the reference gives the
-   previous-move entry twice the weight of the general history entry. */
-static int quiet_move_score(const struct Position *position, struct Move move,
-                            const struct MoveHints *hints, const struct ReplyHistory *replies,
-                            const struct ReplyHistory *two_plies_back)
+static int quiet_history_value(const struct Position *position, struct Move move,
+                               const struct MoveHints *hints)
 {
     if (hints == NULL)
         return 0;
-    int to = history_destination(move);
-    int score = hints->quiet_history[position->side_to_move][move.from][to];
-    if (replies != NULL)
-        score += 2 * replies->score[position->board[move.from]][to];
-    if (two_plies_back != NULL)
-        score += two_plies_back->score[position->board[move.from]][to];
-    return score;
+    return hints->quiet_history[position->side_to_move][move.from][history_destination(move)];
 }
 
 /* In check the reference scores a capture by the price on the destination
@@ -1451,7 +1442,10 @@ static int evasion_score(const struct Position *position, struct Move move,
         int capture_base = 127 + 2 * 127 + WHITE_KING + 1;
         return capture_base + exchange_price(victim) - piece_type(position->board[move.from]);
     }
-    return quiet_move_score(position, move, hints, replies, NULL);
+    int score = quiet_history_value(position, move, hints);
+    if (replies != NULL)
+        score += 2 * replies->score[position->board[move.from]][history_destination(move)];
+    return score;
 }
 
 static int is_quiet_move(const struct Position *position, struct Move move)
@@ -1748,19 +1742,28 @@ static int escape_bonus(int piece, int from_threat, int to_threat)
 }
 
 static int ordinary_quiet_score(const struct Position *position, struct Move move,
-                                const struct MoveHints *hints, const struct ReplyHistory *replies,
-                                const struct ReplyHistory *two_plies_back, const int threats[64])
+                                const struct MoveHints *hints, int ply, const int threats[64])
 {
-    int history = quiet_move_score(position, move, hints, replies, two_plies_back);
-    return 128 * history + escape_bonus(position->board[move.from], threats[move.from], threats[move.to]);
+    int piece = position->board[move.from];
+    int to = history_destination(move);
+    int history = quiet_history_value(position, move, hints);
+    const int distance[] = { 1, 2, 4, 6 };
+    const int weight[] = { 2, 1, 1, 1 };
+    for (int i = 0; i < 4; i++) {
+        const struct ReplyHistory *row = NULL;
+        /* The move played at ply zero leaves its reply row at index one. */
+        if (hints != NULL && ply >= distance[i])
+            row = hints->replies_at_ply[ply - distance[i] + 1];
+        history += weight[i] * reply_value(row, piece, to);
+    }
+    return 128 * history + escape_bonus(piece, threats[move.from], threats[move.to]);
 }
 
 static int earlier_generated_move(const struct Position *position, struct Move a, struct Move b);
 
 /* Score the quiet stage, including underpromotions, on the current board. */
 static void order_quiet_moves(const struct Position *position, struct Move moves[], int count,
-                              const struct MoveHints *hints, const struct ReplyHistory *replies,
-                              const struct ReplyHistory *two_plies_back)
+                              const struct MoveHints *hints, int ply)
 {
     int first_quiet = 0;
     while (first_quiet < count && in_capture_stage(position, moves[first_quiet]))
@@ -1771,11 +1774,11 @@ static void order_quiet_moves(const struct Position *position, struct Move moves
     find_enemy_threats(position, threats);
     for (int i = first_quiet + 1; i < count; i++) {
         struct Move move = moves[i];
-        int score = ordinary_quiet_score(position, move, hints, replies, two_plies_back, threats);
+        int score = ordinary_quiet_score(position, move, hints, ply, threats);
         int j = i;
         while (j > first_quiet) {
             struct Move before = moves[j - 1];
-            int before_score = ordinary_quiet_score(position, before, hints, replies, two_plies_back, threats);
+            int before_score = ordinary_quiet_score(position, before, hints, ply, threats);
             if (before_score > score)
                 break;
             /* Equal scores keep the order in which the reference generates quiets. */
@@ -2816,7 +2819,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         count = generate_ordered_evasions(position, moves, hints, replies);
     } else {
         count = generate_main_moves(position, moves, hints);
-        order_quiet_moves(position, moves, count, hints, replies, two_plies_back);
+        order_quiet_moves(position, moves, count, hints, ply);
         if (hints != NULL)
             order_quiet_replies(position, moves, count, hints->killers[ply], countermove);
         defer_losing_captures(position, moves, count, hints);
