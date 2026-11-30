@@ -2418,14 +2418,22 @@ static void test_previous_move_evasions(void)
     expect_same_move(result.pv[1], kg7);
     assert(after_rook->score[BLACK_KING][kg8.to] == 2);
     assert(after_knight->score[BLACK_KING][kg7.to] == 0);
-    /* If Kg7 had been tried and failed before Kg8 improved the score,
-       the same reference update gives Kg7 a penalty in this row alone. */
-    record_quiet_results(&hints, &checked, after_knight, NULL, 2, kg8, &kg7, 1);
+    /* Suppose Kg7 was tried before Kg8. The king is in check, so even
+       with three earlier moves only the last two rows learn. */
+    clear_move_hints(&hints);
+    struct ReplyHistory *after_king = &hints.continuation[BLACK_KING][kg8.from];
+    hints.replies_at_ply[1] = after_rook;
+    hints.replies_at_ply[2] = after_king;
+    hints.replies_at_ply[3] = after_knight;
+    record_quiet_results(&hints, &checked, 3, 1, 2, kg8, &kg7, 1);
     assert(after_knight->score[BLACK_KING][kg7.to] == -4);
     assert(after_knight->score[BLACK_KING][kg8.to] == 2);
+    assert(after_king->score[BLACK_KING][kg7.to] == -4);
+    assert(after_king->score[BLACK_KING][kg8.to] == 2);
     assert(after_rook->score[BLACK_KING][kg7.to] == 0);
-    clear_move_hints(&hints);
     assert(after_rook->score[BLACK_KING][kg8.to] == 0);
+    clear_move_hints(&hints);
+    assert(after_knight->score[BLACK_KING][kg8.to] == 0);
 }
 
 static void test_previous_move_quiets(void)
@@ -2503,7 +2511,7 @@ static void test_two_plies_back(void)
     /* Black's fail-low adds one point to each row before White records h3. */
     assert(last->score[WHITE_PAWN][h3.to] == 7 && older->score[WHITE_PAWN][h3.to] == 8);
     assert(older->score[WHITE_PAWN][a3.to] == 0); /* Never tried after h3 cut off. */
-    record_quiet_results(&hints, &position, last, older, 4, h3, &a3, 1);
+    record_quiet_results(&hints, &position, 2, 0, 4, h3, &a3, 1);
     assert(last->score[WHITE_PAWN][a3.to] == -11 && older->score[WHITE_PAWN][a3.to] == -12);
 }
 
@@ -2559,6 +2567,33 @@ static void test_older_quiet_replies(void)
                    NULL, &hints, &stats, &result));
     assert(result.score == 0);
     expect_move(result, "h2h3");
+}
+
+static void test_quiet_result_learning(void)
+{
+    struct Position position;
+    set_start_position(&position);
+    struct Move h3 = legal_move_named(position, "h2h3");
+    struct Move a3 = legal_move_named(position, "a2a3");
+    /* Each earlier move has a distinct row. Play through the same update
+       again with a null move as the most recent move on the path. */
+    const int reward[] = { 9, 9, 5, 9, 1, 9 };
+    const int penalty[] = { -13, -14, -8, -14, -1, -13 };
+    for (int null_move = 0; null_move <= 1; null_move++) {
+        struct ReplyHistory rows[6] = { 0 };
+        clear_move_hints(&hints);
+        for (int i = 0; i < 6; i++)
+            hints.replies_at_ply[6 - i] = &rows[i];
+        if (null_move)
+            hints.replies_at_ply[6] = NULL;
+        record_quiet_results(&hints, &position, 6, 0, 5, h3, &a3, 1);
+        for (int i = 0; i < 6; i++) {
+            int skipped = null_move && i == 0;
+            assert(rows[i].score[WHITE_PAWN][h3.to] == (skipped ? 0 : reward[i]));
+            assert(rows[i].score[WHITE_PAWN][a3.to] == (skipped ? 0 : penalty[i]));
+        }
+    }
+    clear_move_hints(&hints);
 }
 
 static void test_quiet_escape_bonus(void)
@@ -2980,9 +3015,9 @@ static void test_quiet_history(void)
     assert(hints.quiet_history[BLACK][12][28] == 0);
     /* The two completed searches between nodes 36 and 57 both keep e4. */
     *entry = 25;
-    record_quiet_results(&hints, &position, NULL, NULL, 2, pawn, NULL, 0);
+    record_quiet_results(&hints, &position, 0, 0, 2, pawn, NULL, 0);
     assert(*entry == 28);
-    record_quiet_results(&hints, &position, NULL, NULL, 1, pawn, NULL, 0);
+    record_quiet_results(&hints, &position, 0, 0, 1, pawn, NULL, 0);
     assert(*entry == 27);
     /* Clearing a new go resets every entry, including both colors. */
     hints.quiet_history[BLACK][63][0] = 17;
@@ -3433,6 +3468,7 @@ int main(void)
     test_previous_move_quiets();
     test_two_plies_back();
     test_older_quiet_replies();
+    test_quiet_result_learning();
     test_quiet_escape_bonus();
     test_killer_ordering();
     test_killer_search();

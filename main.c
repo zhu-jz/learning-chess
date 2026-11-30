@@ -1616,41 +1616,8 @@ static int reply_value(const struct ReplyHistory *row, int piece, int to)
     return row->score[piece][to];
 }
 
-/* Learning weights differ from ordering weights. Round each change toward
-   zero before passing it to the existing signed-byte history update. */
-static void teach_reply(struct ReplyHistory *replies, struct ReplyHistory *two_plies_back,
-                        const struct Position *position, struct Move move, int change)
-{
-    int piece = position->board[move.from];
-    int to = history_destination(move);
-    update_reply_history(replies, piece, to, change * 949 / 1024);
-    if (two_plies_back != NULL)
-        update_reply_history(two_plies_back, piece, to, change * 1003 / 1024);
-}
-
-static void record_quiet_results(struct MoveHints *hints, const struct Position *position,
-                                 struct ReplyHistory *replies, struct ReplyHistory *two_plies_back,
-                                 int depth, struct Move best, struct Move failed[], int count)
-{
-    int color = position->side_to_move;
-    int bonus = history_bonus(depth) * 873 / 1024;
-    update_quiet_history(&hints->quiet_history[color][best.from][history_destination(best)], bonus);
-    if (replies != NULL)
-        teach_reply(replies, two_plies_back, position, best, bonus);
-
-    int penalty = history_penalty(depth);
-    for (int i = 0; i < count; i++) {
-        struct Move move = failed[i];
-        if (!is_quiet_move(position, move))
-            continue;
-        update_quiet_history(&hints->quiet_history[color][move.from][history_destination(move)],
-                             -penalty * 1185 / 1024);
-        if (replies != NULL)
-            teach_reply(replies, two_plies_back, position, move, -penalty * 1189 / 1024);
-    }
-}
-
-/* Start with the history row for the move preceding the one being scored. */
+/* The row at ply belongs to the last move. In check, only the two
+   most recent moves take part. A null move has no row of its own. */
 static void update_earlier_replies(struct MoveHints *hints, int piece, int to,
                                    int ply, int in_check, int bonus)
 {
@@ -1660,6 +1627,28 @@ static void update_earlier_replies(struct MoveHints *hints, int piece, int to,
         struct ReplyHistory *row = hints->replies_at_ply[ply - back];
         if (row != NULL)
             update_reply_history(row, piece, to, bonus * weights[back] / 1024);
+    }
+}
+
+static void record_quiet_results(struct MoveHints *hints, const struct Position *position,
+                                 int ply, int in_check, int depth, struct Move best,
+                                 struct Move failed[], int count)
+{
+    int color = position->side_to_move;
+    int bonus = history_bonus(depth) * 873 / 1024;
+    int best_to = history_destination(best);
+    update_quiet_history(&hints->quiet_history[color][best.from][best_to], bonus);
+    update_earlier_replies(hints, position->board[best.from], best_to, ply, in_check, bonus);
+
+    int penalty = history_penalty(depth);
+    for (int i = 0; i < count; i++) {
+        struct Move move = failed[i];
+        if (!is_quiet_move(position, move))
+            continue;
+        int to = history_destination(move);
+        update_quiet_history(&hints->quiet_history[color][move.from][to], -penalty * 1185 / 1024);
+        update_earlier_replies(hints, position->board[move.from], to, ply, in_check,
+                               -penalty * 1189 / 1024);
     }
 }
 
@@ -3027,7 +3016,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             if (countermove != NULL)
                 *countermove = best;
             int bonus_depth = depth + (result->score > beta + 140);
-            record_quiet_results(hints, position, replies, two_plies_back, bonus_depth, best,
+            record_quiet_results(hints, position, ply, in_check, bonus_depth, best,
                                  failed_moves, failed_count);
         }
         if (ply > 0 && previous_to >= 0 && hints->penalize_if_refuted[ply - 1]) {

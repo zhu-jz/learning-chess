@@ -4852,6 +4852,44 @@ The focused search test reaches ply six directly and checks that h3 is
 searched first with the entries above. The ordinary UCI comparison covers
 depths one through four and still has **38 of 48 exact results**.
 
+## Lesson 108 — Which earlier moves learn from a quiet reply?
+
+Take the same line, **1.Nf3 Nf6 2.Nc3 Nc6 3.Ng1 Ng8**. Suppose White
+tries a3 without raising alpha, then finds that h3 raises it. When this
+node finishes, the engine records two observations in the row for Black's Ng8. A white
+pawn going to h3 gets a reward. A white pawn going to a3 gets a penalty.
+The next time the engine considers either reply after a black knight
+goes to g8, it can use what it learned here.
+
+The search also updates the rows for the other five moves on the path.
+Here is one update starting with empty entries, using a bonus depth of
+five. The reference gives h3 a bonus of 1295 and a3 a penalty of −1834.
+Each row receives a fraction of those amounts. It takes 128 units to
+store one point, and integer division rounds toward zero.
+
+| Earlier move | Plies back | Share out of 1024 | Stored for h3 | Stored for a3 |
+| --- | ---: | ---: | ---: | ---: |
+| Black's Ng8 | 1 | 949 | 9 | −13 |
+| White's Ng1 | 2 | 1003 | 9 | −14 |
+| Black's Nc6 | 3 | 596 | 5 | −8 |
+| White's Nc3 | 4 | 1001 | 9 | −14 |
+| Black's Nf6 | 5 | 122 | 1 | −1 |
+| White's Nf3 | 6 | 977 | 9 | −13 |
+
+For example, the row for Black's Nc6 receives `1295 * 596 / 1024`,
+or 753 units. Dividing by 128 gives the five points shown for h3.
+Lesson 107's quiet picker reads four rows. A later search can use the
+new five-point entry when White considers h3 immediately after Black
+plays Nc6.
+
+In C, `record_quiet_results` uses `update_earlier_replies` for both
+the best quiet move and the quiet alternatives that were tried and
+failed. If the side to move is in check, the loop stops after the two
+most recent plies. If a ply was a null move, the loop skips that slot
+and keeps the original distance for every older move. The focused C
+tests check all twelve entries above, a missing last move, and a king
+choosing between two quiet escapes.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
