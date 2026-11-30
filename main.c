@@ -52,12 +52,12 @@ enum { MAX_MOVES = 64 * 64 * 4 };
 
 /* Static NNUE scores stop at 31743. Leave room above them for mate distances. */
 enum { MATE_SCORE = 32000, INFINITE_SCORE = 32001, MAX_SEARCH_DEPTH = 4 };
-/* The reference reserves two score bands near mate using its 128-ply limit. */
-enum { TABLEBASE_LOSS = -MATE_SCORE + 2 * 128, TABLE_MATE = MATE_SCORE - 128 };
-enum { KNOWN_WIN = 10000 };
 /* Quiescence can follow checks beyond the requested depth. Bound recursion
    even when a long sequence does not repeat a position. */
-enum { MAX_SEARCH_PLY = 64 };
+enum { MAX_SEARCH_PLY = 128 };
+/* The reference reserves two score bands near mate using this same limit. */
+enum { TABLEBASE_LOSS = -MATE_SCORE + 2 * MAX_SEARCH_PLY, TABLE_MATE = MATE_SCORE - MAX_SEARCH_PLY };
+enum { KNOWN_WIN = 10000 };
 
 /* 100 game positions cover the reversible history before a fifty-move draw.
    Search appends at most MAX_SEARCH_PLY more positions to this same array. */
@@ -2671,6 +2671,22 @@ static int search_window(const struct Position *position, int depth, int ply, in
     result->pv_length = 0;
     result->selective_depth = 0;
 
+    int in_check = is_in_check(position, position->side_to_move);
+    int optimism = stats->root_optimism;
+    if (ply % 2 == 1)
+        optimism = -optimism;
+    /* At the last ply, return before testing possible escapes. A checked
+       king gets a draw score even when every escape would fail. */
+    if (ply >= MAX_SEARCH_PLY) {
+        if (in_check < 0 || find_king(position, 1 - position->side_to_move) == -1)
+            return 0;
+        if (in_check)
+            result->score = depth > 0 ? draw_estimate(stats->nodes) : 0;
+        else
+            result->score = search_leaf_score(position, optimism);
+        return 1;
+    }
+
     struct Move *moves = malloc(MAX_MOVES * sizeof(struct Move));
     if (moves == NULL)
         return 0;
@@ -2680,7 +2696,6 @@ static int search_window(const struct Position *position, int depth, int ply, in
         return 0;
     }
 
-    int in_check = is_in_check(position, position->side_to_move);
     /* Checkmate ends the search even at the horizon. A terminal UCI root
        also needs an immediate result because it has no move to report. */
     if (count == 0 && (in_check || (ply == 0 && depth > 0))) {
@@ -2695,15 +2710,6 @@ static int search_window(const struct Position *position, int depth, int ply, in
         /* Main search breaks ties between draws using the node count.
            At the horizon and throughout quiescence a draw scores zero. */
         result->score = depth > 0 ? draw_estimate(stats->nodes) : 0;
-        free(moves);
-        return 1;
-    }
-    int optimism = stats->root_optimism;
-    if (ply % 2 == 1)
-        optimism = -optimism;
-    /* Terminal results above take priority over this emergency limit. */
-    if (ply >= MAX_SEARCH_PLY) {
-        result->score = search_leaf_score(position, optimism);
         free(moves);
         return 1;
     }
@@ -3209,7 +3215,7 @@ static void print_search_info(int depth, const struct SearchResult *result,
 {
     int score = result->score;
     printf("info depth %d seldepth %d score ", depth, result->selective_depth);
-    if (abs(score) >= MATE_SCORE - MAX_SEARCH_PLY) {
+    if (abs(score) >= TABLE_MATE) {
         int plies = MATE_SCORE - abs(score);
         int moves_to_mate = (plies + 1) / 2;
         if (score < 0)

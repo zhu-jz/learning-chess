@@ -5206,6 +5206,36 @@ halfmove clock to 99. Every legal move reaches 100. At depths one and
 two, both engines choose **Qb1**. At depth three, both choose **Qc1**,
 reporting **0 cp in 69 nodes**. The previous lesson still chose Qb1.
 
+## Lesson 117 — What happens on the last search ply?
+
+`go depth 4` sets the depth of the main search. Quiescence can still
+follow a capture or answer a check beyond that depth. Both engines now
+allow a line to reach **128 plies** from the root. At that limit the
+search returns a score and adds no move to the principal variation.
+
+Put Black's king on h8 and pawn on c7, White's king on f6 and rook
+on h1. Black is in check. The only escape is **...Kg8**. Starting
+quiescence one ply further from the root changes whether Black can play it.
+
+| Starting ply | What the search does | Internal score for Black | Moves played |
+| ---: | --- | ---: | ---: |
+| 127 | Plays ...Kg8, then evaluates the child with NNUE | −893 | 1 |
+| 128 | Stops with Black still in check | 0 | 0 |
+
+Main search uses the same stopping point. With the king in check it
+returns the draw score from Lesson 116, **−1** at an even node count
+and **+1** at an odd count. This return happens before generating
+escapes. Even a checkmated board gets that fallback at ply 128. The
+same mate at ply 127 can still be recognized and scored.
+
+With the king out of check, both searches return the static evaluation.
+For example, put White's king on a1 and queen on d1, Black's king on h8,
+and set the halfmove clock to 100 with White to move. At ply 127
+quiescence recognizes a fifty-move draw and returns zero. At ply 128
+the stopping rule calls the evaluator, which gives **+1144** internal
+units with zero optimism. Both engines give these results when tested
+directly at the boundary.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

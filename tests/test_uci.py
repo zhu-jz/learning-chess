@@ -161,8 +161,9 @@ class UciTests(unittest.TestCase):
         words = line.split()
         selective_depth = int(words[4])
         pv = words[11:]
-        self.assertLessEqual(selective_depth, 64)
-        self.assertLessEqual(len(pv), 64)
+        # UCI counts the root as level one. A line holds one move per ply.
+        self.assertLessEqual(selective_depth, 129)
+        self.assertLessEqual(len(pv), 128)
         if seldepth is not None:
             self.assertEqual(selective_depth, seldepth)
         return words[6], int(words[7]), int(words[9]), pv

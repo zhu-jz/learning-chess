@@ -403,6 +403,30 @@ static void test_repetition(void)
     assert(history.count == GAME_HISTORY_SIZE + MAX_SEARCH_PLY - 2);
 }
 
+static void test_checked_king_at_ply_limit(void)
+{
+    struct Position position = position_from_fen("7k/2p5/5K2/8/8/8/8/7R", "b", "-");
+    struct SearchStats stats = { 0 };
+    /* The old limit was 64. Quiescence still searches ...Kg8 here. */
+    struct SearchResult result = search_at_horizon(position, 64, -INFINITE_SCORE, INFINITE_SCORE,
+                                                   -400, &stats);
+    expect_move(result, "h8g8");
+    assert(stats.nodes == 1);
+
+    /* At the reference limit even that one escape is beyond reach.
+       Main search uses the current node count. Quiescence returns zero. */
+    for (unsigned long long nodes = 8; nodes <= 9; nodes++) {
+        stats.nodes = nodes;
+        assert(negamax(&position, 1, 128, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                       -1, NULL, NULL, NULL, &stats, &result));
+        assert(result.score == (nodes == 8 ? -1 : 1));
+        assert(result.pv_length == 0 && stats.nodes == nodes);
+        assert(negamax(&position, -1, 128, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                       -1, NULL, NULL, NULL, &stats, &result));
+        assert(result.score == 0 && result.pv_length == 0 && stats.nodes == nodes);
+    }
+}
+
 static void test_selective_depth(void)
 {
     struct SearchStats stats = { 0 };
@@ -424,7 +448,7 @@ static void test_selective_depth(void)
                                -INFINITE_SCORE, INFINITE_SCORE, -400, &stats);
     assert(stats.nodes == 1 && result.pv_length == 1);
     result = search_at_horizon(position, MAX_SEARCH_PLY,
-                               -INFINITE_SCORE, INFINITE_SCORE, -400, &stats);
+                               -INFINITE_SCORE, INFINITE_SCORE, 0, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
 
     position = position_from_fen("k7/1Q6/2K5/8/8/8/8/8", "b", "-");
@@ -3078,7 +3102,7 @@ static void test_killer_search(void)
     success = negamax(&position, 1, 0, SCOUT_NODE, -1, 0, -1, NULL, NULL, &hints, &stats, &result);
     assert(!success && hints.killers[0][0].from == -1);
     assert(hints.quiet_history[WHITE][1][16] == 0); /* b1a3 */
-    /* At the hard cap there is no row 64 to access. */
+    /* At the hard cap there is no killer row for the current ply. */
     stats.nodes = 0;
     success = negamax(&position, 1, MAX_SEARCH_PLY, SCOUT_NODE, -1, 0,
                       -1, NULL, NULL, &hints, &stats, &result);
@@ -3613,14 +3637,13 @@ int main(void)
     expect_move(result, "h8g8");
     assert(stats.nodes == 1);
 
-    /* The last available ply is searched; at the limit we approximate.
-       This fallback does not claim that standing pat in check is legal. */
+    /* One ply short of the limit, Black can still play the only escape. */
     result = search_at_horizon(position, MAX_SEARCH_PLY - 1,
                                -INFINITE_SCORE, INFINITE_SCORE, -400, &stats);
     expect_move(result, "h8g8");
     assert(stats.nodes == 1);
     result = search_at_horizon(position, MAX_SEARCH_PLY,
-                               -INFINITE_SCORE, INFINITE_SCORE, -400, &stats);
+                               -INFINITE_SCORE, INFINITE_SCORE, 0, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
 
     /* An unchecked horizon keeps its evaluation even with no legal move. */
@@ -3633,10 +3656,13 @@ int main(void)
     result = search_at_horizon(position, 1, -2000, -1000, 0, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
 
-    /* Checkmate still takes priority at the recursion cap. */
+    /* The last searchable board can establish mate. At the limit the
+       same checked board returns immediately, without examining escapes. */
     position = position_from_fen("k7/1Q6/2K5/8/8/8/8/8", "b", "-");
-    result = search_at_horizon(position, MAX_SEARCH_PLY, -INFINITE_SCORE, INFINITE_SCORE,
-                               -MATE_SCORE + MAX_SEARCH_PLY, &stats);
+    result = search_at_horizon(position, MAX_SEARCH_PLY - 1, -INFINITE_SCORE, INFINITE_SCORE,
+                               -MATE_SCORE + MAX_SEARCH_PLY - 1, &stats);
+    assert(stats.nodes == 0 && result.pv_length == 0);
+    result = search_at_horizon(position, MAX_SEARCH_PLY, -INFINITE_SCORE, INFINITE_SCORE, 0, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
 
     /* Qxg7 mates during quiescence, beyond the normal maximum depth. */
@@ -3704,8 +3730,13 @@ int main(void)
                                    expected, &stats);
         assert(stats.nodes == 0 && result.pv_length == 0);
     }
-    position.halfmove_clock = INT_MAX;
+    /* At the limit an unchecked king uses the evaluation even at clock 100. */
+    position.halfmove_clock = 100;
     result = search_at_horizon(position, MAX_SEARCH_PLY,
+                               -INFINITE_SCORE, INFINITE_SCORE, 900, &stats);
+    assert(stats.nodes == 0 && result.pv_length == 0);
+    position.halfmove_clock = INT_MAX;
+    result = search_at_horizon(position, MAX_SEARCH_PLY - 1,
                                -INFINITE_SCORE, INFINITE_SCORE, 0, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
 
@@ -3715,11 +3746,11 @@ int main(void)
     result = search_at_horizon(position, 1, -600, -500, 0, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
 
-    /* Checkmate still wins over the counter, including at the ply limit. */
+    /* Below the limit, checkmate still wins over the fifty-move counter. */
     position = position_from_fen("k7/1Q6/2K5/8/8/8/8/8", "b", "-");
     position.halfmove_clock = 100;
-    result = search_at_horizon(position, MAX_SEARCH_PLY, -INFINITE_SCORE, INFINITE_SCORE,
-                               -MATE_SCORE + MAX_SEARCH_PLY, &stats);
+    result = search_at_horizon(position, MAX_SEARCH_PLY - 1, -INFINITE_SCORE, INFINITE_SCORE,
+                               -MATE_SCORE + MAX_SEARCH_PLY - 1, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
 
     /* Captures, en passant, and promotions reset the counter before the
@@ -3753,6 +3784,7 @@ int main(void)
 
     test_nnue_output();
     test_repetition();
+    test_checked_king_at_ply_limit();
     test_upcoming_repetition();
     test_cycle_piece_color_and_path();
     test_null_move();
