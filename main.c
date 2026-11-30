@@ -74,19 +74,8 @@ struct SearchResult {
 };
 
 /* The old evaluation and move lists each held 64 positions. */
-enum { POSITION_SLOTS = 128, QUIESCENCE_SLOTS = 64 };
+enum { POSITION_SLOTS = 128 };
 enum ScoreBound { BOUND_NONE, BOUND_UPPER, BOUND_LOWER, BOUND_EXACT };
-
-struct QuiescenceEntry {
-    struct Position position;
-    int ply;
-    int depth;
-    int recapture_square;
-    int score;
-    enum ScoreBound bound;
-    /* Earlier search positions still within reach of the repetition rule. */
-    struct Position parents[MAX_SEARCH_PLY];
-};
 
 enum { NO_STATIC_EVAL = MATE_SCORE + 2, EVAL_ONLY_DEPTH = -6 };
 
@@ -104,10 +93,6 @@ struct SearchTable {
     struct TranspositionEntry positions[POSITION_SLOTS];
     int position_count;
     int next_position;
-    /* Horizon cutoffs also depend on the route to the position. */
-    struct QuiescenceEntry bounds[QUIESCENCE_SLOTS];
-    int bound_count;
-    int next_bound;
 };
 
 struct CorrectionHistory {
@@ -1872,65 +1857,7 @@ static void order_quiet_replies(const struct Position *position, struct Move mov
     search_move_first(&moves[first_quiet], count - first_quiet, &killers[0]);
 }
 
-/* One go has a fixed root and game history. Compare the reversible part
-   of the search path too: a future reply might repeat one of its parents. */
-static int quiescence_parent_count(const struct Position *position, int ply)
-{
-    if (ply <= 1)
-        return 0;
-    return position->repetition_plies < ply - 1 ? position->repetition_plies : ply - 1;
-}
-
 enum { RECAPTURES_ONLY = -5 };
-
-static int quiescence_cutoff(const struct SearchTable *table, const struct Position *position,
-                             int ply, int depth, int previous_to, const struct PositionHistory *history,
-                             int alpha, int beta, int *score)
-{
-    int parents = quiescence_parent_count(position, ply);
-    for (int i = 0; i < table->bound_count; i++) {
-        const struct QuiescenceEntry *entry = &table->bounds[i];
-        if (entry->bound == BOUND_LOWER && entry->score < beta)
-            continue;
-        if (entry->bound == BOUND_UPPER && entry->score > alpha)
-            continue;
-        /* Matching the ply preserves mate distance and the recursion limit. */
-        if (entry->ply != ply || entry->depth != depth
-            || entry->recapture_square != previous_to
-            || entry->position.halfmove_clock != position->halfmove_clock
-            || entry->position.repetition_plies != position->repetition_plies
-            || !same_repetition_position(&entry->position, position))
-            continue;
-        int j = 0;
-        while (j < parents && same_repetition_position(&entry->parents[j],
-                                                       &history->positions[history->count - 2 - j]))
-            j++;
-        if (j == parents) {
-            *score = entry->score;
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static void save_quiescence_bound(struct SearchTable *table, const struct Position *position,
-                                  int ply, int depth, int previous_to, const struct PositionHistory *history,
-                                  int score, enum ScoreBound bound)
-{
-    struct QuiescenceEntry *entry = &table->bounds[table->next_bound];
-    entry->position = *position;
-    entry->ply = ply;
-    entry->depth = depth;
-    entry->recapture_square = previous_to;
-    entry->score = score;
-    entry->bound = bound;
-    int parents = quiescence_parent_count(position, ply);
-    for (int j = 0; j < parents; j++)
-        entry->parents[j] = history->positions[history->count - 2 - j];
-    table->next_bound = (table->next_bound + 1) % QUIESCENCE_SLOTS;
-    if (table->bound_count < QUIESCENCE_SLOTS)
-        table->bound_count++;
-}
 
 /* Both kinds of scout use a one-point window. A cut node is the side
    expected to find a move that reaches beta. */
@@ -2105,6 +2032,13 @@ static int reverse_futility_margin(int depth, int improving, int opponent_worsen
     return margin + previous_move_stat / 256 + abs(correction);
 }
 
+/* A horizon visit in check needs a bound that covers evasions. A depth-zero
+   visit can also try quiet checks. Deeper in quiescence, depth -1 suffices. */
+static int quiescence_table_depth(int in_check, int depth)
+{
+    return in_check || depth == 0 ? 0 : -1;
+}
+
 /* A scout asks whether this position can reach beta. */
 static int scout_table_bound(const struct TranspositionEntry *entry, const struct Position *position,
                              int depth, int ply, int beta, int *score)
@@ -2112,8 +2046,8 @@ static int scout_table_bound(const struct TranspositionEntry *entry, const struc
     if (entry == NULL || entry->bound == BOUND_NONE || entry->depth < depth)
         return 0;
     int value = score_from_table(entry->score, ply, position->halfmove_clock);
-    /* A value strictly above beta needs one extra ply in the reference. */
-    if (value > beta && entry->depth == depth)
+    /* In main search, a value strictly above beta needs one extra ply. */
+    if (depth > 0 && value > beta && entry->depth == depth)
         return 0;
     if (value >= beta && entry->bound == BOUND_UPPER)
         return 0;
@@ -2559,10 +2493,8 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
         /* Like the reference, quiescence records a lower bound at beta
            and an upper bound after exhausting its tactical moves. */
         enum ScoreBound bound = result->score >= beta ? BOUND_LOWER : BOUND_UPPER;
-        if (history != NULL)
-            save_quiescence_bound(stats->table, position, ply, depth, previous_to, history, result->score, bound);
         save_search_result(stats->table, position, uncorrected_eval,
-                           result->score, in_check || depth == 0 ? 0 : -1, ply, bound, saved_pv, best_move);
+                           result->score, quiescence_table_depth(in_check, depth), ply, bound, saved_pv, best_move);
     }
     return 1;
 }
@@ -2694,8 +2626,8 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     }
     /* A scout can finish on a saved bound. A PV visit still searches for
        its continuation, even when the window is only one point wide. */
-    if (depth <= 0 && node_type != PV_NODE && history != NULL && stats->table != NULL
-        && quiescence_cutoff(stats->table, position, ply, depth, previous_to, history, alpha, beta, &result->score)) {
+    if (depth <= 0 && node_type != PV_NODE
+        && scout_table_bound(entry, position, quiescence_table_depth(in_check, depth), ply, beta, &result->score)) {
         free(moves);
         return 1;
     }
@@ -3223,11 +3155,6 @@ static int search_iteration(const struct Position *position, int depth,
         preferred = &preferred_move;
 
     int optimism = 137 * estimate / (abs(estimate) + 185);
-    if (stats->table != NULL && optimism != stats->root_optimism) {
-        /* Bounds saved with a different static evaluation cannot prove a cutoff. */
-        stats->table->bound_count = 0;
-        stats->table->next_bound = 0;
-    }
     stats->root_optimism = optimism;
 #ifdef TRACE_SEARCH_MOVES
     fprintf(stderr, "root-estimate %d %d %d\n", depth, estimate, optimism);
@@ -3310,7 +3237,6 @@ static void read_go_command(const struct Position *position, const struct Positi
     clear_move_hints(&hints);
     /* Count all work for this go command, including the shallower searches. */
     static struct SearchTable table;
-    table.bound_count = table.next_bound = 0;
     table.position_count = table.next_position = 0;
     struct SearchStats stats = { 0 };
     stats.table = &table;

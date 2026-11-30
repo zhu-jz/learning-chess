@@ -163,15 +163,6 @@ static void test_null_move(void)
     assert(child.repetition_plies == 0 && history.count == 2);
     assert(memcmp(child.board, parent.board, sizeof(child.board)) == 0);
     assert(memcmp(child.castling, parent.castling, sizeof(child.castling)) == 0);
-    /* The same board can also be reached by a real move. A cached
-       quiescence result must respect the different repetition history. */
-    static struct SearchTable table;
-    int score;
-    save_quiescence_bound(&table, &child, 1, 0, -1, &history, 20, BOUND_LOWER);
-    assert(quiescence_cutoff(&table, &child, 1, 0, -1, &history, 9, 10, &score) && score == 20);
-    struct Position ordinary = child;
-    ordinary.repetition_plies = 1;
-    assert(!quiescence_cutoff(&table, &ordinary, 1, 0, -1, &history, 9, 10, &score));
     history.count--;
     assert(parent.side_to_move == BLACK && parent.en_passant_square == 19);
     assert(parent.halfmove_clock == 0 && parent.fullmove_number == 42);
@@ -610,6 +601,7 @@ static void test_quiescence_bounds(void)
     assert(entry->static_eval == NO_STATIC_EVAL && entry->depth == 0);
     assert(entry->bound == BOUND_LOWER && entry->score == -900);
     expect_queen_scout_nodes(&checked, 1, &history, &table, -901, -900, 0); /* Lower = beta. */
+    expect_queen_scout_nodes(&checked, 1, &history, &table, -902, -901, 0); /* Lower above beta. */
     expect_queen_scout_nodes(&checked, 1, &history, &table, -900, -899, 1); /* Lower too low. */
     expect_queen_scout_nodes(&checked, 1, &history, &table, -900, -899, 0); /* Upper = alpha. */
     /* A PV visit must find Kg8 even with a one-point window and a usable bound. */
@@ -620,23 +612,37 @@ static void test_quiescence_bounds(void)
     assert(result.score == -900 && stats.nodes == 1);
     expect_move(result, "h8g8");
 
-    table.bound_count = table.next_bound = 0;
+    table.position_count = table.next_position = 0;
     expect_queen_scout_nodes(&checked, 1, &history, &table, -900, -899, 1);
     expect_queen_scout_nodes(&checked, 1, &history, &table, -901, -900, 1); /* Upper too high. */
 
     /* Two different White parents can reach the same checked board.
-       The saved score belongs to its own reversible history and ply. */
+       Both routes can use the lower bound at a different ply. */
     struct Position other_parent = position_from_fen("7k/8/5K2/8/6Q1/8/8/8", "w", "-");
     history.count = 3;
     history.positions[1] = root;
     history.positions[2] = checked;
-    expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 1);
     expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 0);
     history.positions[1] = other_parent;
-    expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 1);
+    expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 0);
     checked.halfmove_clock++;
     history.positions[2] = checked;
     expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 1);
+
+    /* A depth -1 entry covers captures. In check we need depth 0 for
+       evasions, so Black must play Kg8 before saving a usable bound. */
+    save_search_result(&table, &checked, NO_STATIC_EVAL, -900, -1, 2, BOUND_LOWER, 0, NULL);
+    expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 1);
+    expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 0);
+
+    /* Black still has Kg8, but the fifty-move rule already draws this
+       visit. Even an exact table entry must give way to that result. */
+    checked.halfmove_clock = 100;
+    save_search_result(&table, &checked, NO_STATIC_EVAL, -900, 0, 2, BOUND_EXACT, 0, NULL);
+    stats.nodes = 0;
+    assert(negamax(&checked, 0, 2, SCOUT_NODE, -901, -900,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == 0 && result.pv_length == 0 && stats.nodes == 0);
 }
 
 static void test_quiescence_pv(void)
@@ -705,15 +711,6 @@ static void test_quiescence_move_selection(void)
     assert(count == 2);
     expect_same_move(moves[0], right);
     expect_same_move(moves[1], left);
-
-    static struct SearchTable table;
-    struct PositionHistory history = { 0 };
-    remember_position(&history, &position);
-    save_quiescence_bound(&table, &position, 1, -5, left.to, &history, 100, BOUND_LOWER);
-    int score;
-    assert(quiescence_cutoff(&table, &position, 1, -5, left.to, &history, 9, 10, &score));
-    assert(!quiescence_cutoff(&table, &position, 1, -5, right.to, &history, 9, 10, &score));
-    assert(!quiescence_cutoff(&table, &position, 1, -4, left.to, &history, 9, 10, &score));
 
     /* O-O would give check, but the quiet-check stage only offers the
        ordinary rook moves Rf1+ and Rh8+. */
@@ -823,10 +820,9 @@ static void test_quiescence_futility(void)
     stats.nodes = 0;
     assert(negamax(&position, -1, 1, PV_NODE, 347, 348, -1, NULL, &history, NULL, &stats, &result));
     assert(stats.nodes == 0 && result.score == 347);
-    int cached;
-    assert(quiescence_cutoff(&table, &position, 1, -1, -1, &history, 347, 348, &cached));
-    assert(cached == 347);
-    assert(!quiescence_cutoff(&table, &position, 1, -1, d4, &history, 347, 348, &cached));
+    /* A scout can reuse that bound even after a different move to d4. */
+    assert(negamax(&position, -4, 1, SCOUT_NODE, 347, 348, d4, NULL, &history, NULL, &stats, &result));
+    assert(stats.nodes == 0 && result.score == 347);
 
     /* The reference protects a base of -10000. One point above it,
        the estimate can take effect again. */
@@ -1058,9 +1054,7 @@ static void test_saved_static_eval(void)
     capture = find_saved_move(&table, &position);
     assert(capture != NULL);
     expect_same_move(*capture, legal_move_named(position, "b1g1"));
-    int bound;
-    assert(quiescence_cutoff(&table, &position, 0, 0, -1, &history, 500, 501, &bound));
-    assert(result.score == 500 && bound == 500);
+    assert(entry->bound == BOUND_UPPER && entry->score == 500 && result.score == 500);
     int count = table.position_count;
     assert(search_static_eval(&position, 0, &stats) == -400);
     assert(table.position_count == count);

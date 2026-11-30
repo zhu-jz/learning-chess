@@ -4598,6 +4598,44 @@ c8=N a second time. The reference skips that reply. At depths three
 and four the reference finds mate in two with c8=R. C chooses Kd7 at
 both depths and misses the mate.
 
+## Lesson 101 — When can quiescence skip a reply?
+
+Return to White's king on c6 and pawn on c7 against Black's king on a7.
+White has already found c8=Q. When the search tries **c8=N+**, it only
+needs to know whether the knight promotion could improve on the queen.
+It asks that question with a one-point window. From Black's side,
+any reply scoring at least **−1781** is enough to reject the knight.
+
+| Visit after c8=N+ | What Black knows | Nodes spent on Black's reply |
+| --- | --- | ---: |
+| Depth-one iteration | Black plays ...Ka6 and scores −122. The search saves that lower bound. | 1 |
+| Depth-two retry | The table says Black can reach at least −122. That already clears −1781. | 0 |
+
+These numbers are internal search units. The lower bound tells us what
+Black can achieve with one reply. Black could have an even better move
+and the choice between the two promotions would stay the same.
+
+The C engine now reads that bound from the same transposition table
+where it saved the position's evaluation and move. Earlier lessons kept
+a second list of quiescence results and cleared it when the next
+iteration changed the evaluation's optimism. That discarded the proof
+from ...Ka6.
+
+Two details determine whether the table can answer a scout. First, the
+saved search must be deep enough. A position in check or a depth-zero
+visit needs a stored depth of at least 0. Other quiescence visits can use
+depth −1. Second, the bound must answer the window's question. A lower
+bound at or above beta proves the cutoff. An upper bound below beta
+proves the move falls short. An exact score answers either way. A
+principal-variation visit still searches for the moves in its line,
+and the engine checks for a draw before probing for a cutoff.
+
+At depth two, both engines now choose **c8=Q at +856 cp in 21 nodes**.
+The queen mate-in-two fixture also matches at depths two and three,
+bringing the comparison to **32 of 48 exact results**. At depths three
+and four in the promotion puzzle, the reference finds mate with c8=R
+and C still chooses Kd7.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
