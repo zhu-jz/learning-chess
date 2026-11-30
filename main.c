@@ -1952,7 +1952,7 @@ static struct TranspositionEntry *entry_for_position(struct SearchTable *table,
     entry->static_eval = NO_STATIC_EVAL;
     entry->pv = 0;
     entry->score = 0;
-    entry->depth = 0;
+    entry->depth = EVAL_ONLY_DEPTH;
     entry->bound = BOUND_NONE;
     table->next_position = (table->next_position + 1) % POSITION_SLOTS;
     if (table->position_count < POSITION_SLOTS)
@@ -2086,13 +2086,21 @@ static void save_search_result(struct SearchTable *table, const struct Position 
 {
     /* Children may have reused the parent's slot. Look it up again on return. */
     struct TranspositionEntry *entry = entry_for_position(table, position);
+    /* The next visit can try this move first even if it keeps the old score. */
+    if (best_move != NULL)
+        entry->move = *best_move;
+
+    /* A bound can replace a search up to three plies deeper. A result
+       marked as a principal variation gets two more plies of credit. */
+    int depth_credit = pv ? 2 : 0;
+    if (bound != BOUND_EXACT && depth + depth_credit <= entry->depth - 4)
+        return;
+
     entry->static_eval = static_eval;
     entry->score = score_to_table(score, ply);
     entry->depth = depth;
     entry->bound = bound;
     entry->pv = pv;
-    if (best_move != NULL)
-        entry->move = *best_move;
 }
 
 /* Rebuild the four history indices from the pieces on the board. */

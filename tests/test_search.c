@@ -1101,6 +1101,62 @@ static void test_transposition_entry(void)
         assert(entry->bound == BOUND_NONE && entry->move.from == -1);
     }
     assert(find_table_entry(&table, &position) == NULL);
+
+    /* The recycled slot belongs to a different board. Even the shallowest
+       stand-pat result starts a new entry, with no move inherited. */
+    save_search_result(&table, &position, -400, -400, EVAL_ONLY_DEPTH, 0, BOUND_LOWER, 0, NULL);
+    entry = find_table_entry(&table, &position);
+    assert(entry->depth == EVAL_ONLY_DEPTH && entry->score == -400);
+    assert(entry->bound == BOUND_LOWER && entry->move.from == -1);
+}
+
+static void test_table_replacement(void)
+{
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
+    struct Move capture = legal_move_named(position, "b1g1");
+    static struct SearchTable table;
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+
+    /* Rxg1 wins the queen at the horizon. Remember the move while keeping
+       the depth-six score and evaluation already saved for this board. */
+    save_search_result(&table, &position, -400, -380, 6, 0, BOUND_UPPER, 0, NULL);
+    struct SearchResult result;
+    assert(negamax(&position, 0, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    expect_move(result, "b1g1");
+    assert(result.score == 500);
+    struct TranspositionEntry *entry = find_table_entry(&table, &position);
+    assert(entry->score == -380 && entry->depth == 6 && entry->bound == BOUND_UPPER);
+    expect_same_move(entry->move, capture);
+
+    /* Start each row with a depth-six result. The incoming PV mark gives
+       two plies of credit. An incoming exact score always replaces it. */
+    struct {
+        int depth, pv;
+        enum ScoreBound bound;
+        int replaces;
+    } cases[] = {
+        { 2, 0, BOUND_LOWER, 0 },
+        { 3, 0, BOUND_LOWER, 1 },
+        { 0, 1, BOUND_LOWER, 0 },
+        { 1, 1, BOUND_LOWER, 1 },
+        { 0, 0, BOUND_EXACT, 1 }
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        save_search_result(&table, &position, -400, -380, 6, 0, BOUND_UPPER, 0, &capture);
+        save_search_result(&table, &position, -390, 500, cases[i].depth, 0,
+                           cases[i].bound, cases[i].pv, NULL);
+        if (cases[i].replaces) {
+            assert(entry->static_eval == -390 && entry->score == 500);
+            assert(entry->depth == cases[i].depth && entry->bound == cases[i].bound);
+            assert(entry->pv == cases[i].pv);
+        } else {
+            assert(entry->static_eval == -400 && entry->score == -380);
+            assert(entry->depth == 6 && entry->bound == BOUND_UPPER && !entry->pv);
+        }
+        expect_same_move(entry->move, capture);
+    }
 }
 
 static void test_scout_table_cutoff(void)
@@ -3176,6 +3232,7 @@ int main(void)
     test_stand_pat_score();
     test_saved_static_eval();
     test_transposition_entry();
+    test_table_replacement();
     test_scout_table_cutoff();
     test_table_move_history();
     test_razoring();

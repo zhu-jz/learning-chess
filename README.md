@@ -4636,6 +4636,40 @@ bringing the comparison to **32 of 48 exact results**. At depths three
 and four in the promotion puzzle, the reference finds mate with c8=R
 and C still chooses Kd7.
 
+## Lesson 102 — Which parts of a table entry should a new search replace?
+
+A table entry helps answer two questions. Which move should we try
+first? How much do we already know about the score? Different searches
+of the same board can supply the best answer to each question.
+
+In the C test, White has a king on a1 and a rook on b1. Black has a king
+on h8 and a queen on g1. We give the table a depth-six upper bound of
+−380 with no preferred move. Then we ask quiescence to search the board.
+It finds **Rxg1** and returns **+500** with the test's material evaluator.
+The caller receives +500 from this search. The table keeps the depth-six
+score and records Rxg1 for the next visit.
+
+In `save_search_result`, a supplied move is written first. A visit with
+no move keeps the one already saved for the same position. The score,
+bound, static evaluation, depth, and principal-variation (PV) mark are
+then updated together. An incoming exact score always replaces them.
+For other bounds, a new search can be up to three plies shallower than
+the saved search, or five plies shallower when the new result carries
+the PV mark.
+
+| Incoming result for a saved depth-six entry | Score kept in the table |
+| --- | --- |
+| Ordinary bound at depth two | Old score |
+| Ordinary bound at depth three | New score |
+| PV-marked bound at depth zero | Old score |
+| PV-marked bound at depth one | New score |
+| Exact score at depth zero | New score |
+
+Those five cases give the same decisions in C and in the reference's
+`tte_save`. When a slot changes boards, C clears the old move and
+starts the new entry at evaluation-only depth (−6). The fixed-depth
+comparison still has **32 of 48 exact results** through depth four.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
