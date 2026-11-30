@@ -1030,6 +1030,37 @@ static void test_stand_pat_score(void)
     expect_move(result, "h8g8");
 }
 
+static void test_first_stand_pat_cutoff(void)
+{
+    /* White can take the queen on g1. A low beta can end the search
+       before White plays Rxg1. Keep the raw score and the bound apart. */
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
+    static struct SearchTable table;
+    static struct CorrectionHistory corrections[2];
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    stats.corrections = corrections;
+    struct CorrectionIndex index = correction_index(&position);
+    update_corrections(&corrections[WHITE], index, 64); /* Adds 17 to -400. */
+    struct SearchResult result = search_at_horizon(position, 1, -384, -383, -383, &stats);
+    assert(stats.nodes == 0 && result.pv_length == 0);
+    struct TranspositionEntry *entry = find_table_entry(&table, &position);
+    assert(entry != NULL && entry->static_eval == -400 && entry->score == -383);
+    assert(entry->bound == BOUND_LOWER && entry->depth == EVAL_ONLY_DEPTH);
+    assert(!entry->pv && entry->move.from == -1);
+    int score;
+    assert(!scout_table_bound(entry, &position, 0, 1, -383, &score));
+
+    /* With a smaller correction, the saved lower bound still reaches beta.
+       With beta one point higher, White must try the capture. */
+    stats.corrections = NULL;
+    result = search_at_horizon(position, 1, -384, -383, -383, &stats);
+    assert(stats.nodes == 0 && result.pv_length == 0);
+    result = search_at_horizon(position, 1, -383, -382, 500, &stats);
+    expect_move(result, "b1g1");
+    assert(stats.nodes == 1 && entry->depth == 0);
+}
+
 static void test_saved_static_eval(void)
 {
     /* Before Rxg1, White is down a queen for a rook. After the capture,
@@ -1072,6 +1103,8 @@ static void test_saved_static_eval(void)
     position.halfmove_clock = 14;
     assert(find_saved_move(&table, &position) == NULL);
     assert(search_static_eval(&position, 0, &stats) == -400);
+    assert(table.position_count == count);
+    search_at_horizon(position, 0, -401, -400, -400, &stats);
     assert(table.position_count == count + 1);
     position.halfmove_clock = 21;
     assert(search_static_eval(&position, 0, &stats) == -400);
@@ -1087,9 +1120,14 @@ static void test_transposition_entry(void)
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct SearchResult result;
-    assert(search_static_eval(&position, 0, &stats) == -400);
+    /* Main search saves the raw evaluation before reducing this PV visit
+       to quiescence. Stand pat then reaches beta on a table hit. */
+    assert(negamax(&position, 1, 1, PV_NODE, -401, -400,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == -400 && stats.nodes == 0);
     struct TranspositionEntry *entry = find_table_entry(&table, &position);
     assert(entry != NULL && entry->bound == BOUND_NONE && entry->move.from == -1);
+    assert(entry->static_eval == -400 && entry->depth == EVAL_ONLY_DEPTH && entry->pv);
 
     /* The same capture scores 500 in three windows. The window decides
        what the caller has learned. A later fail-low keeps the old move. */
@@ -1111,7 +1149,7 @@ static void test_transposition_entry(void)
     set_start_position(&fresh);
     for (int i = 0; i < POSITION_SLOTS; i++) {
         fresh.halfmove_clock = 14 + 8 * i;
-        assert(search_static_eval(&fresh, 0, &stats) == 0);
+        save_search_result(&table, &fresh, 0, 0, EVAL_ONLY_DEPTH, 0, BOUND_NONE, 0, NULL);
         entry = find_table_entry(&table, &fresh);
         assert(entry != NULL && entry->static_eval == 0);
         assert(entry->bound == BOUND_NONE && entry->move.from == -1);
@@ -3253,6 +3291,7 @@ int main(void)
     test_position_corrections();
     test_rook_correction();
     test_stand_pat_score();
+    test_first_stand_pat_cutoff();
     test_saved_static_eval();
     test_transposition_entry();
     test_table_replacement();

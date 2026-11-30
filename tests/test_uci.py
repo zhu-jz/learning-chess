@@ -1382,7 +1382,7 @@ class UciTests(unittest.TestCase):
         # A later iteration can reuse an evaluation from an earlier iteration.
         positions = [
             ("startpos", (0, 0, 0)),
-            (kiwipete, (0, 60, 66)),
+            (kiwipete, (0, 60, 61)),
             ("fen 7k/8/8/3pP3/8/8/8/K7 w - d6 0 1", (0, 0, 85)),
             ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1", (0, 0, 0)),
             ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1", (0, 0, 0)),
@@ -1397,8 +1397,8 @@ class UciTests(unittest.TestCase):
         # Check both the static evaluation and the searched score in root units.
         searched_scores = {
             (kiwipete, 1): (101, 155),
-            (kiwipete, 2): (123, 176),
-            (kiwipete, 3): (317, 176),
+            (kiwipete, 2): (315, 155),
+            (kiwipete, 3): (123, 176),
             ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1", 3): (1809, 1823),
             ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1", 3): (1809, 1818),
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", 3): (-2568, -2568),
@@ -1412,6 +1412,8 @@ class UciTests(unittest.TestCase):
                 self.send("ucinewgame\nposition " + position + "\ngo depth 3\n")
                 reports = [self.read_search_info(depth) for depth in range(1, 4)]
                 final_pv = reports[-1][3]
+                if position == kiwipete:
+                    self.assertEqual(reports[1], ("cp", 74, 194, ["e2a6", "b4c3", "d2c3"]))
                 if position == promotion:
                     self.assertEqual(reports[:2], [("cp", 856, 11, ["c7c8q"]),
                                                    ("cp", 856, 21, ["c7c8q"])])
@@ -1531,7 +1533,7 @@ class UciTests(unittest.TestCase):
         self.expect_search(1, "cp", 91, "b5c6", nodes=47)
         self.expect_search(2, "cp", 91, "b5c6", nodes=82)
         self.send("position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\n")
-        self.expect_search(3, "cp", 84, "e2a6", nodes=360)
+        self.expect_search(3, "cp", 84, "e2a6", nodes=263)
         self.send("quit\n")
         self.expect_exit()
 

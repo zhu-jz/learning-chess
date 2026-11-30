@@ -4707,6 +4707,42 @@ report **mate in two, 270 nodes**, with the line `e6f7 h8h7`. You can
 finish that line on the board with **Qh4#**. The fixed-depth comparison
 now has **33 of 48 exact results**, up from 32.
 
+## Lesson 104 — What does standing pat put in the table?
+
+At node 58 of a depth-three search from the starting position, White is
+to move after **1.e4 a6**. In the reference, the raw evaluation is 353.
+History correction adds 11, giving **364**. The search window is 155 to
+195. White already reaches beta (195) by standing pat, so quiescence
+returns 364 before playing a move.
+
+This is the first visit to that position. The transposition table records
+two scores with different jobs.
+
+| Field | Stored value | How a later visit uses it |
+| --- | --- | --- |
+| Static evaluation | 353 | Apply the current history correction to this raw value. |
+| Search score and bound | 364, lower bound | Raise the stand-pat score to 364 if the new estimate is lower. |
+| Depth | −6 (evaluation only) | A depth-zero scout still has to consider its own stand-pat score and window. |
+| Move | None | White reached beta before choosing a move. |
+
+In C, evaluating a position used to create a table entry immediately.
+By the time quiescence tested beta, that new entry looked like a hit.
+Now evaluation only reads the table. On a miss, quiescence saves the
+raw evaluation and the lower bound together when stand pat reaches beta.
+On a hit, it returns the score and keeps the existing entry. Main search
+still saves its raw evaluation before pruning.
+
+The C test shows what happens when the window changes. White has a rook
+on b1 that can take a black queen on g1. A stand-pat score of −383 meets
+beta at −383. On a later visit the corrected evaluation falls to −400,
+but the saved lower bound still settles the same question. When beta
+rises one point to −382, White searches **Rxg1** and scores +500 with
+the material evaluator.
+
+At depth two in Kiwipete, both engines now report **+74 cp** and the
+line `e2a6 b4c3 d2c3`. C visits **194 nodes** and the reference visits
+**196**. The full comparison remains at **33 of 48 exact results**.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

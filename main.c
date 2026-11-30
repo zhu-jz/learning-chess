@@ -2181,10 +2181,8 @@ static void update_corrections(struct CorrectionHistory *history, struct Correct
 static int search_static_eval(const struct Position *position, int optimism,
                               struct SearchStats *stats)
 {
-    if (stats->table == NULL)
-        return search_leaf_score(position, optimism);
-    struct TranspositionEntry *entry = entry_for_position(stats->table, position);
-    if (entry->static_eval != NO_STATIC_EVAL) {
+    const struct TranspositionEntry *entry = find_table_entry(stats->table, position);
+    if (entry != NULL && entry->static_eval != NO_STATIC_EVAL) {
 #ifdef TRACE_SEARCH_MOVES
         char name[6] = "none";
         if (entry->move.from != -1)
@@ -2195,8 +2193,7 @@ static int search_static_eval(const struct Position *position, int optimism,
 #endif
         return entry->static_eval;
     }
-    entry->static_eval = search_leaf_score(position, optimism);
-    return entry->static_eval;
+    return search_leaf_score(position, optimism);
 }
 
 static void append_search_position(struct PositionHistory *history, const struct Position *child)
@@ -2410,7 +2407,9 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
                     result->score, alpha, beta, stats->nodes);
 #endif
         if (result->score >= beta) {
-            if (previous_to == NULL_MOVE_TO && entry == NULL && stats->table != NULL)
+            /* A first visit records what standing pat proved. On a hit
+               the earlier search keeps its entry. */
+            if (entry == NULL && stats->table != NULL)
                 save_search_result(stats->table, position, uncorrected_eval, result->score,
                                    EVAL_ONLY_DEPTH, ply, BOUND_LOWER, 0, NULL);
             return 1;
@@ -2668,7 +2667,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     if (!in_check) {
         /* At the horizon after a pass, a table miss reuses the parent's
            corrected evaluation from the other player's perspective. */
-        if (depth == 0 && previous_to == NULL_MOVE_TO && entry == NULL)
+        if (!main_search && previous_to == NULL_MOVE_TO && ply > 0 && entry == NULL)
             uncorrected_eval = -stats->static_eval_at_ply[ply - 1];
         else
             uncorrected_eval = search_static_eval(position, optimism, stats);
@@ -2679,9 +2678,9 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         }
         /* On a main-search miss, the reference saves the raw evaluation
            together with its PV flag before any early return. */
-        if (main_search && entry == NULL && node_type == PV_NODE && stats->table != NULL) {
-            find_table_entry(stats->table, position)->pv = 1;
-        }
+        if (main_search && entry == NULL && stats->table != NULL)
+            save_search_result(stats->table, position, uncorrected_eval, 0,
+                               EVAL_ONLY_DEPTH, ply, BOUND_NONE, stats->pv_at_ply[ply], NULL);
         if (main_search && ply > 0 && previous_to >= 0 && hints != NULL
             && !stats->in_check_at_ply[ply - 1] && hints->noncapture_history[ply - 1] != NULL)
             learn_from_evaluation(hints->noncapture_history[ply - 1],
