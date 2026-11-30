@@ -1509,20 +1509,21 @@ class UciTests(unittest.TestCase):
     def test_pawn_search_and_move_list_preservation(self):
         fixtures = [
             # Quiescence sees the recapture and White prefers the pawn advance.
-            ("7k/8/4p3/3p4/2P5/8/8/K7 w - - 0 1", -33, "c4c5"),
-            # Reflect the board and exchange colors.
-            ("7k/8/2p5/1p1p4/2P5/8/8/K7 w - - 0 1", -131, "c4b5"),
-            ("k7/8/8/2p5/1P1P4/2P5/8/7K b - - 0 1", -131, "c5b4"),
+            ("7k/8/4p3/3p4/2P5/8/8/K7 w - - 0 1", -33, "c4c5", 16),
+            # The pawn can capture in either direction. Test both colors'
+            # generation order against the reference depth-two reports.
+            ("7k/8/2p5/1p1p4/2P5/8/8/K7 w - - 0 1", -131, "c4d5", 54),
+            ("k7/8/8/2p5/1P1P4/2P5/8/7K b - - 0 1", -131, "c5b4", 40),
             # White chooses en passant even though Black can recapture.
-            ("7k/2p5/8/3pP3/8/8/8/K7 w - d6 0 1", -25, "e5d6"),
+            ("7k/2p5/8/3pP3/8/8/8/K7 w - d6 0 1", -25, "e5d6", 24),
         ]
-        for fen, score, bestmove in fixtures:
+        for fen, score, bestmove, nodes in fixtures:
             with self.subTest(fen=fen):
                 self.send("position fen " + fen + "\n")
                 generated = self.read_moves()
                 for repeat in range(2):
                     self.send("ucinewgame\n")
-                    self.expect_search(2, "cp", score, bestmove)
+                    self.expect_search(2, "cp", score, bestmove, nodes=nodes)
                     self.assertEqual(self.read_moves(), generated)
         self.send("quit\n")
         self.expect_exit()

@@ -4775,6 +4775,45 @@ and the queen-recapture position at depths one and two. In Kiwipete the
 engines now play the same first 147 moves of the depth-two search.
 C finishes at 194 nodes and the reference at 196.
 
+## Lesson 106 — Which captures wait until after the quiet moves?
+
+Put a white rook on d4 and a white king on a1. Black has a queen on g4,
+pawns on b4 and d2, and a king on h8. The rook can take any of the three
+pieces. With fresh history scores, the reference's main search handles
+them in three steps.
+
+| Step | Move order | Reason |
+| --- | --- | --- |
+| Generate captures | Rxd2, Rxb4, Rxg4 | The rook's destinations come out in square order. |
+| Rank captures | Rxg4, Rxb4, Rxd2 | The queen capture scores 1110. Swapping it with Rxd2 leaves Rxb4 first among the two pawn captures, which each score 91. |
+| Apply SEE | Rxg4, Rxd2, all quiet moves, Rxb4 | After Rxb4 the queen on g4 can take the rook along the fourth rank. |
+
+The capture score combines the value of the piece on the destination
+with capture history. The most valuable target often comes first. For
+ties, the picker takes the first maximum in the remaining list. Even a
+pinned piece can displace another candidate before the legality check.
+
+The static exchange evaluation (SEE) asks a different question. Would
+the exchange on the capture square score at least the **negative of the
+capture score**? Here the threshold for Rxb4 is −91. Losing a rook for
+a pawn exceeds that allowance, so the search keeps Rxb4 for later.
+Deferred captures keep their relative order. A legal preferred move
+from the table or the root can still go first.
+
+Main search and quiescence now share `order_captures_first`. Main
+search uses `defer_losing_captures` to place the captures that fail SEE
+behind the quiet moves. Quiescence applies its own horizon pruning.
+
+In the two-way pawn-capture example below, the C engine previously chose
+cxb5. Both engines now choose **cxd5**, report **−131 cp**, and visit
+**54 nodes** at depth two. This example is outside the regular comparison
+suite, which still has **38 of 48 exact results**.
+
+```text
+position fen 7k/8/2p5/1p1p4/2P5/8/8/K7 w - - 0 1
+go depth 2
+```
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

@@ -55,7 +55,7 @@ static void check_move_preference(struct Position position, const char *preferre
     assert(moves != NULL && original != NULL);
     int count = generate_moves(&position, moves);
     assert(count > 0);
-    order_moves(&position, moves, count, NULL);
+    order_captures_first(&position, moves, count, NULL);
     int selected = -1;
     for (int i = 0; i < count; i++) {
         original[i] = moves[i];
@@ -1618,21 +1618,21 @@ static void test_table_move_ordering(void)
     struct Move right = legal_move_named(position, "d4e5");
     assert(negamax(&position, 1, 1, SCOUT_NODE, -1, 0,
                    -1, NULL, NULL, NULL, &stats, &result));
-    expect_same_move(result.pv[0], left);
+    expect_same_move(result.pv[0], right);
 
     /* Try the other capture at the horizon. Its depth-zero result is
        too shallow for the next depth-one cutoff, but the move is legal. */
     stats.table = &table;
     assert(negamax(&position, 0, 1, SCOUT_NODE, -1, 0,
-                   -1, &right, NULL, NULL, &stats, &result));
+                   -1, &left, NULL, NULL, &stats, &result));
     struct TranspositionEntry *entry = find_table_entry(&table, &position);
     assert(entry != NULL && entry->depth == 0);
-    expect_same_move(entry->move, right);
+    expect_same_move(entry->move, left);
     stats.nodes = 0;
     assert(negamax(&position, 1, 1, SCOUT_NODE, -1, 0,
                    -1, NULL, NULL, NULL, &stats, &result));
     assert(stats.nodes == 1 && result.score == 0 && result.pv_length == 1);
-    expect_same_move(result.pv[0], right);
+    expect_same_move(result.pv[0], left);
 
     /* Keep just the move hint so the next horizon visit has to play it.
        At the root the driver's explicit choice wins over the saved move. */
@@ -1641,10 +1641,10 @@ static void test_table_move_ordering(void)
     assert(negamax(&position, 0, 1, SCOUT_NODE, -1, 0,
                    -1, NULL, NULL, NULL, &stats, &result));
     assert(stats.nodes == 1 && result.pv_length == 0 && result.score == 0);
-    expect_same_move(entry->move, right);
+    expect_same_move(entry->move, left);
     assert(negamax(&position, 1, 0, PV_NODE, -1, 0,
-                   -1, &left, NULL, NULL, &stats, &result));
-    expect_same_move(result.pv[0], left);
+                   -1, &right, NULL, NULL, &stats, &result));
+    expect_same_move(result.pv[0], right);
 
     /* A quiet hint can precede both captures in main search. At the
        unchecked horizon, search still considers just the two captures. */
@@ -1941,26 +1941,27 @@ static void test_mate_distance_pruning(void)
 
 static void test_capture_ordering(void)
 {
-    /* All three can take the same rook. Even a legal king capture is
-       ordered after the queen capture, despite the king's zero material price. */
+    /* All three take the same rook. With equal capture scores the pawn,
+       queen and king appear in piece generation order. */
     struct Position position = position_from_fen("7k/8/8/3r4/2P1K3/8/8/3Q4", "w", "-");
     struct Move king = legal_move_named(position, "e4d5");
     struct Move queen = legal_move_named(position, "d1d5");
     struct Move pawn = legal_move_named(position, "c4d5");
     struct Move moves[] = { king, queen, pawn };
-    order_moves(&position, moves, 3, NULL);
+    order_captures_first(&position, moves, 3, NULL);
     expect_same_move(moves[0], pawn);
     expect_same_move(moves[1], queen);
     expect_same_move(moves[2], king);
 
-    /* The pawn takes en passant, so its destination is empty. Both moves
-       still gain one pawn, and the cheaper attacker goes first. */
+    /* Both moves gain a pawn. The queen captures on an occupied square;
+       the empty en passant destination gives the pawn capture less priority. */
     position = position_from_fen("7k/8/8/3pP3/8/8/8/K2Q4", "w", "d6");
     moves[0] = legal_move_named(position, "d1d5");
     pawn = legal_move_named(position, "e5d6");
     moves[1] = pawn;
-    order_moves(&position, moves, 2, NULL);
-    expect_same_move(moves[0], pawn);
+    order_captures_first(&position, moves, 2, NULL);
+    expect_same_move(moves[0], legal_move_named(position, "d1d5"));
+    expect_same_move(moves[1], pawn);
 }
 
 static void test_promotion_stages(void)
@@ -1977,7 +1978,7 @@ static void test_promotion_stages(void)
     int count = generate_moves(&position, moves);
     assert(count == (int)(sizeof expected / sizeof expected[0]));
     clear_move_hints(&hints);
-    order_moves(&position, moves, count, &hints);
+    order_captures_first(&position, moves, count, &hints);
     order_quiet_moves(&position, moves, count, &hints, NULL, NULL);
     defer_losing_captures(&position, moves, count, &hints);
     for (int i = 0; i < count; i++)
@@ -1989,7 +1990,7 @@ static void test_promotion_stages(void)
     int c7 = moves[1].from, c8 = moves[1].to;
     hints.quiet_history[WHITE][c7][c8] = 1;
     hints.capture_history[WHITE_PAWN][c8][EMPTY] = -32;
-    order_moves(&position, moves, count, &hints);
+    order_captures_first(&position, moves, count, &hints);
     order_quiet_moves(&position, moves, count, &hints, NULL, NULL);
     defer_losing_captures(&position, moves, count, &hints);
     expect_same_move(moves[1], legal_move_named(position, "c7c8r"));
@@ -2033,6 +2034,41 @@ static void test_deferred_captures(void)
     moves[1] = legal_move_named(position, "a1b1");
     defer_losing_captures(&position, moves, 2, NULL);
     expect_same_move(moves[0], bishop);
+}
+
+static void test_main_capture_stages(void)
+{
+    struct Move *moves = malloc(MAX_MOVES * sizeof(struct Move));
+    assert(moves != NULL);
+    struct Position position = position_from_fen("7k/8/8/8/1p1R2q1/8/3p4/K7", "w", "-");
+    struct Move queen = legal_move_named(position, "d4g4");
+    struct Move guarded_pawn = legal_move_named(position, "d4b4");
+    struct Move free_pawn = legal_move_named(position, "d4d2");
+    int count = generate_main_moves(&position, moves, NULL);
+    assert(count == 14);
+    /* Rxg4 displaces Rxd2, giving Rxb4 the first turn among tied pawns. */
+    expect_same_move(moves[0], queen);
+    expect_same_move(moves[1], guarded_pawn);
+    expect_same_move(moves[2], free_pawn);
+
+    order_quiet_moves(&position, moves, count, NULL, NULL, NULL);
+    defer_losing_captures(&position, moves, count, NULL);
+    expect_same_move(moves[0], queen);
+    expect_same_move(moves[1], free_pawn);
+    for (int i = 2; i < count - 1; i++)
+        assert(!in_capture_stage(&position, moves[i]));
+    expect_same_move(moves[count - 1], guarded_pawn);
+
+    /* The e3 knight can aim at the queen but is pinned to the king.
+       Its swap still leaves hxg3 before bxc3 in the main search. */
+    position = position_from_fen("4r2k/8/8/8/6q1/2p1N1p1/1P5P/4K3", "w", "-");
+    count = generate_main_moves(&position, moves, NULL);
+    assert(count == 7);
+    expect_same_move(moves[0], legal_move_named(position, "h2g3"));
+    expect_same_move(moves[1], legal_move_named(position, "b2c3"));
+    for (int i = 2; i < count; i++)
+        assert(!in_capture_stage(&position, moves[i]));
+    free(moves);
 }
 
 static void test_quiet_move_limit(void)
@@ -2151,13 +2187,13 @@ static void test_reply_history_pruning(void)
 static void test_capture_history(void)
 {
     /* Both pieces can take the rook. Search Qxd5 first at depth two and
-       let it cut off. Its entry should then outweigh the cheaper attacker. */
+       let it cut off. Its history bonus should break the tie with the pawn. */
     struct Position position = position_from_fen("7k/8/8/3r4/2P5/8/8/K2Q4", "w", "-");
     struct Move pawn = legal_move_named(position, "c4d5");
     struct Move queen = legal_move_named(position, "d1d5");
     struct Move moves[] = { queen, pawn };
     clear_move_hints(&hints);
-    order_moves(&position, moves, 2, &hints);
+    order_captures_first(&position, moves, 2, &hints);
     expect_same_move(moves[0], pawn);
 
     struct SearchStats stats = { 0 };
@@ -2167,10 +2203,10 @@ static void test_capture_history(void)
     expect_same_move(result.pv[0], queen);
     assert(hints.capture_history[WHITE_QUEEN][queen.to][WHITE_ROOK] == 290);
     assert(hints.capture_history[WHITE_PAWN][queen.to][WHITE_ROOK] == 0);
-    order_moves(&position, moves, 2, &hints);
+    order_captures_first(&position, moves, 2, &hints);
     expect_same_move(moves[0], queen);
     clear_move_hints(&hints);
-    order_moves(&position, moves, 2, &hints);
+    order_captures_first(&position, moves, 2, &hints);
     expect_same_move(moves[0], pawn);
 
     /* This time Qxd5 fails to improve alpha, then a quiet move cuts off.
@@ -2543,7 +2579,7 @@ static void test_killer_ordering(void)
     assert(moves != NULL && original != NULL);
     int count = generate_moves(&position, moves);
     assert(count > 3);
-    order_moves(&position, moves, count, NULL);
+    order_captures_first(&position, moves, count, NULL);
     for (int i = 0; i < count; i++)
         original[i] = moves[i];
     remember_killer(&hints, 0, b);
@@ -2587,7 +2623,7 @@ static void test_killer_ordering(void)
     hints.killers[0][0].rook_to = -1;
     hints.killers[0][1] = illegal;
     count = generate_moves(&position, moves);
-    order_moves(&position, moves, count, NULL);
+    order_captures_first(&position, moves, count, NULL);
     order_quiet_replies(&position, moves, count, hints.killers[0], NULL);
     expect_same_move(moves[0], a);
     assert(is_quiet_move(&position, a));
@@ -2941,7 +2977,7 @@ static void test_quiet_history(void)
     assert(moves != NULL);
     int count = generate_moves(&position, moves);
     assert(count > 4);
-    order_moves(&position, moves, count, NULL);
+    order_captures_first(&position, moves, count, NULL);
     order_quiet_moves(&position, moves, count, &hints, NULL, NULL);
     expect_same_move(moves[0], capture);
     expect_same_move(moves[1], best_quiet);
@@ -3016,7 +3052,7 @@ static void test_history_penalties(void)
     assert(moves != NULL);
     int count = generate_moves(&position, moves);
     assert(count == 20);
-    order_moves(&position, moves, count, NULL);
+    order_captures_first(&position, moves, count, NULL);
     order_quiet_moves(&position, moves, count, &hints, NULL, NULL);
     expect_same_move(moves[0], pawn);
     expect_same_move(moves[1], legal_move_named(position, "a2a3"));
@@ -3333,6 +3369,7 @@ int main(void)
     test_capture_ordering();
     test_promotion_stages();
     test_deferred_captures();
+    test_main_capture_stages();
     test_quiet_move_limit();
     test_reply_history_pruning();
     test_capture_history();

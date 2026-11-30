@@ -1409,44 +1409,6 @@ static int in_capture_stage(const struct Position *position, struct Move move)
     return position->board[move.to] != EMPTY || move.en_passant_capture_square != -1;
 }
 
-static int has_higher_priority(const struct Position *position, struct Move a, struct Move b,
-                               const struct MoveHints *hints)
-{
-    int capture_a = in_capture_stage(position, a);
-    int capture_b = in_capture_stage(position, b);
-    if (capture_a != capture_b)
-        return capture_a;
-    if (!capture_a)
-        return 0;
-    if (hints != NULL) {
-        int score_a = capture_score(position, a, hints);
-        int score_b = capture_score(position, b, hints);
-        if (score_a != score_b)
-            return score_a > score_b;
-    }
-    int gain_a = move_priority(position, a);
-    int gain_b = move_priority(position, b);
-    if (gain_a != gain_b)
-        return gain_a > gain_b;
-
-    return attacker_value(position->board[a.from]) < attacker_value(position->board[b.from]);
-}
-
-/* Insertion sort: moving only past a strictly worse choice keeps ties stable. */
-static void order_moves(const struct Position *position, struct Move moves[], int count,
-                        const struct MoveHints *hints)
-{
-    for (int i = 1; i < count; i++) {
-        struct Move move = moves[i];
-        int j = i;
-        while (j > 0 && has_higher_priority(position, move, moves[j - 1], hints)) {
-            moves[j] = moves[j - 1];
-            j--;
-        }
-        moves[j] = move;
-    }
-}
-
 static int same_move(struct Move a, struct Move b)
 {
     return a.from == b.from && a.to == b.to && a.promotion == b.promotion;
@@ -2403,13 +2365,11 @@ static int generate_ordered_evasions(const struct Position *position, struct Mov
     return kept;
 }
 
-/* The reference scores all captures before it checks pins or the recapture
-   square. Even a move that will be skipped can displace another in a swap. */
-static int generate_quiescence_moves(const struct Position *position, struct Move moves[],
-                                     int depth, int previous_to, const struct Move *preferred,
-                                     const struct MoveHints *hints)
+/* Rank all capture-stage candidates while pinned pieces still occupy
+   their generation slots. Leave the quiet candidates in the suffix. */
+static int order_captures_first(const struct Position *position, struct Move moves[],
+                                int count, const struct MoveHints *hints)
 {
-    int count = collect_moves(position, moves, 0);
     int captures = 0;
     for (int i = 0; i < count; i++) {
         struct Move move = moves[i];
@@ -2420,9 +2380,34 @@ static int generate_quiescence_moves(const struct Position *position, struct Mov
     }
     order_by_generation(position, moves, captures);
 
+    for (int i = 0; i < captures; i++)
+        pick_tactical_move(position, moves, i, captures, 0, hints, NULL);
+    return captures;
+}
+
+static int generate_main_moves(const struct Position *position, struct Move moves[],
+                               const struct MoveHints *hints)
+{
+    int count = collect_moves(position, moves, 0);
+    order_captures_first(position, moves, count, hints);
+    int kept = 0;
+    for (int i = 0; i < count; i++) {
+        if (move_keeps_king_safe(position, moves[i]))
+            moves[kept++] = moves[i];
+    }
+    return kept;
+}
+
+/* The reference scores all captures before it checks pins or the recapture
+   square. Even a move that will be skipped can displace another in a swap. */
+static int generate_quiescence_moves(const struct Position *position, struct Move moves[],
+                                     int depth, int previous_to, const struct Move *preferred,
+                                     const struct MoveHints *hints)
+{
+    int count = collect_moves(position, moves, 0);
+    int captures = order_captures_first(position, moves, count, hints);
     int kept = 0;
     for (int i = 0; i < captures; i++) {
-        pick_tactical_move(position, moves, i, captures, 0, hints, NULL);
         struct Move move = moves[i];
         if (depth <= RECAPTURES_ONLY && move.to != previous_to
             && (preferred == NULL || !same_move(move, *preferred)))
@@ -2830,7 +2815,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     if (in_check) {
         count = generate_ordered_evasions(position, moves, hints, replies);
     } else {
-        order_moves(position, moves, count, hints);
+        count = generate_main_moves(position, moves, hints);
         order_quiet_moves(position, moves, count, hints, replies, two_plies_back);
         if (hints != NULL)
             order_quiet_replies(position, moves, count, hints->killers[ply], countermove);
