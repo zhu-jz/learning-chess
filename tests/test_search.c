@@ -2438,7 +2438,7 @@ static void test_evasion_ordering(void)
     assert(moves != NULL && is_in_check(&position, WHITE));
     int count = generate_moves(&position, moves);
     assert(count == 6);
-    assert(generate_ordered_evasions(&position, moves, &hints, NULL) == count);
+    assert(generate_ordered_evasions(&position, moves, &hints, NULL, NULL) == count);
     /* The bishop takes the checker or blocks it. All four king steps
        still follow in their original order, even though their scores tie. */
     const char *expected[] = { "b5e8", "b5e2", "e1d1", "e1f1", "e1d2", "e1f2" };
@@ -2447,7 +2447,7 @@ static void test_evasion_ordering(void)
 
     /* Kxd2 jumps over Kd1 and Kf1. The swap leaves Kf1 ahead of Kd1. */
     position = position_from_fen("7k/8/8/8/8/8/3p4/4K3", "w", "-");
-    count = generate_ordered_evasions(&position, moves, &hints, NULL);
+    count = generate_ordered_evasions(&position, moves, &hints, NULL, NULL);
     const char *king_replies[] = { "e1d2", "e1f1", "e1d1", "e1e2", "e1f2" };
     assert(count == 5);
     for (int i = 0; i < count; i++)
@@ -2456,7 +2456,7 @@ static void test_evasion_ordering(void)
     /* A rook on d8 guards the pawn. Kxd2 still makes the same swap
        before the legality test removes it from the search list. */
     position = position_from_fen("3r3k/8/8/8/8/8/3p4/4K3", "w", "-");
-    count = generate_ordered_evasions(&position, moves, &hints, NULL);
+    count = generate_ordered_evasions(&position, moves, &hints, NULL, NULL);
     assert(count == 4);
     for (int i = 0; i < count; i++)
         expect_same_move(moves[i], legal_move_named(position, king_replies[i + 1]));
@@ -2468,7 +2468,7 @@ static void test_evasion_ordering(void)
     struct Move step = legal_move_named(position, "e4f4");
     hints.quiet_history[WHITE][step.from][step.to] = 127;
     assert(evasion_score(&position, ep, &hints, NULL) > evasion_score(&position, step, &hints, NULL));
-    count = generate_ordered_evasions(&position, moves, &hints, NULL);
+    count = generate_ordered_evasions(&position, moves, &hints, NULL, NULL);
     assert(count == 8);
     expect_same_move(moves[1], ep);
     expect_same_move(moves[2], step);
@@ -2480,11 +2480,43 @@ static void test_evasion_ordering(void)
     hints.quiet_history[WHITE][step.from][step.to] = 1;
     assert(evasion_score(&position, block, &hints, NULL) < evasion_score(&position, step, &hints, NULL));
     const char *blocks[] = { "h8g7", "d7d8r", "d7d8b", "d7d8n", "d7d8q", "h8h7" };
-    count = generate_ordered_evasions(&position, moves, &hints, NULL);
+    count = generate_ordered_evasions(&position, moves, &hints, NULL, NULL);
     assert(count == 6);
     for (int i = 0; i < count; i++)
         expect_same_move(moves[i], legal_move_named(position, blocks[i]));
     free(moves);
+}
+
+static void test_evasions_after_saved_block(void)
+{
+    struct Position position = position_from_fen("4r2k/8/8/8/8/8/3B4/4K3", "w", "-");
+    struct Move block = legal_move_named(position, "d2e3");
+    struct Move kd1 = legal_move_named(position, "e1d1");
+    struct Move kf1 = legal_move_named(position, "e1f1");
+    struct Move kf2 = legal_move_named(position, "e1f2");
+    clear_move_hints(&hints);
+    /* A history entry can come from a different board. Ke2 has two
+       points here, even though the checking rook makes e2 unsafe. */
+    int e2 = 12;
+    hints.quiet_history[WHITE][kd1.from][e2] = 2;
+    struct Move *moves = malloc(MAX_MOVES * sizeof(struct Move));
+    assert(moves != NULL);
+    int count = generate_ordered_evasions(&position, moves, &hints, NULL, &block);
+    assert(count == 4);
+    expect_same_move(moves[0], block);
+    expect_same_move(moves[1], kd1);
+    expect_same_move(moves[2], kf1);
+    expect_same_move(moves[3], kf2);
+    free(moves);
+
+    /* Searching Be3 first lowers Kd1 and Kf2 to -2. On return Kf1
+       still has zero and becomes the first of the three king moves. */
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    assert(negamax(&position, 4, 0, PV_NODE, -2000, 2000, -1, &block,
+                   NULL, &hints, &stats, &result));
+    expect_same_move(result.pv[0], kf1);
+    assert(result.score == -200 && stats.nodes == 29);
 }
 
 static void test_previous_move_evasions(void)
@@ -3573,6 +3605,7 @@ int main(void)
     test_capture_history();
     test_quiescence_capture_history();
     test_evasion_ordering();
+    test_evasions_after_saved_block();
     test_previous_move_evasions();
     test_previous_move_quiets();
     test_two_plies_back();

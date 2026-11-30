@@ -2352,7 +2352,8 @@ static void pick_tactical_move(const struct Position *position, struct Move move
 /* An unsafe king step still occupies a slot while the picker ranks
    replies to check. Test its legality only after making the swap. */
 static int generate_ordered_evasions(const struct Position *position, struct Move moves[],
-                                     const struct MoveHints *hints, const struct ReplyHistory *replies)
+                                     const struct MoveHints *hints, const struct ReplyHistory *replies,
+                                     const struct Move *preferred)
 {
     int count = collect_search_candidates(position, moves);
     order_by_generation(position, moves, count);
@@ -2362,6 +2363,9 @@ static int generate_ordered_evasions(const struct Position *position, struct Mov
         if (move_keeps_king_safe(position, moves[first]))
             moves[kept++] = moves[first];
     }
+    /* The saved reply took part in the swaps. Put it back in slot zero,
+       which the search has already visited. */
+    search_move_first(moves, kept, preferred);
     return kept;
 }
 
@@ -2501,7 +2505,6 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
         replies = hints->replies_at_ply[ply];
     }
     if (in_check) {
-        count = generate_ordered_evasions(position, moves, hints, replies);
         search_move_first(moves, count, preferred);
     } else {
         count = generate_quiescence_moves(position, moves, depth, previous_to, preferred, hints);
@@ -2510,7 +2513,10 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
     /* Stand pat can use a table bound. The capture margin always starts
        from the corrected static evaluation of this board. */
     int futility_base = stats->static_eval_at_ply[ply] + 139;
+    int evasion_start = preferred != NULL ? 1 : 0;
     for (int i = 0; i < count; i++) {
+        if (in_check && i == evasion_start)
+            count = generate_ordered_evasions(position, moves, hints, replies, preferred);
         struct Move move = moves[i];
         struct Position child = *position;
         if (!apply_move(&child, move))
@@ -2855,10 +2861,8 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         remembered_counter = *countermove;
     int picker_depth = depth;
     struct QuietStage quiets = { 0 };
-    if (in_check)
-        count = generate_ordered_evasions(position, moves, hints, replies);
     search_move_first(moves, count, preferred);
-    int capture_start = preferred != NULL ? 1 : 0;
+    int after_preferred = preferred != NULL ? 1 : 0;
     int ordinary_start = count;
     int can_prune = ply > 0 && has_non_pawn_material(position);
     int limit_quiets = can_prune && !in_check;
@@ -2868,7 +2872,9 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     struct Move failed_moves[32];
     int failed_count = 0;
     for (int i = 0; i < count; i++) {
-        if (!in_check && i == capture_start) {
+        if (in_check && i == after_preferred) {
+            count = generate_ordered_evasions(position, moves, hints, replies, preferred);
+        } else if (i == after_preferred) {
             count = generate_main_moves(position, moves, hints, picker_depth, &quiets);
             if (count < 0) {
                 free(moves);

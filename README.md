@@ -5012,6 +5012,46 @@ On this board at depth three, both engines report +1405 cp and the line
 The standard 12-position UCI comparison matches on best move, score,
 principal variation, and node count in **40 of 48 cases**.
 
+## Lesson 112 — When does the search rank replies to check?
+
+A black rook on e8 checks White's king on e1. White's bishop on d2 can
+block with **Be3**, and the king has three legal escapes. Suppose Be3 is
+the saved move. The reference tries it immediately. Only if the search
+needs a second reply does it score the evasions, using the history left
+by the Be3 branch.
+
+```text
+position fen 4r2k/8/8/8/8/8/3B4/4K3 w - - 0 1
+```
+
+In the depth-four material test, all history entries start at zero except
+Ke2, which gets two points. A history entry can come from another board.
+Here the rook attacks e2, so Ke2 participates in the swaps from Lesson
+105 and fails the king-safety test. Searching Be3 includes the reply
+**...Rxe3+**, which makes White consider king moves again.
+
+| When the root reads history | Kd1 | Kf1 | Kf2 | Legal replies after Be3 |
+| --- | ---: | ---: | ---: | --- |
+| Before searching Be3 | 0 | 0 | 0 | Kd1, Kf1, Kf2 |
+| After the Be3 branch returns | −2 | 0 | −2 | Kf1, Kd1, Kf2 |
+
+The reference picker gives these orders with the indicated entries.
+In the C test, reading history early chose **Kd1** in **31 nodes**.
+Reading it after Be3 chooses **Kf1** in **29 nodes**, with the same
+material search score of −200. If Be3 itself reaches beta, the search
+can finish without ranking the other replies.
+
+Main search and quiescence now share this sequence. With no saved reply
+they rank the evasions at slot zero. With a saved reply they do it at
+slot one. The saved move still participates in ranking because its swap
+can change the order of tied moves. The C picker then puts it back in
+the slot already searched, and the loop continues with the next reply.
+
+With NNUE and the ordinary UCI settings, both engines choose **Kf2** on
+this board at depth four and report **+9 cp** with the same five-move
+line. C visits 130 nodes and the reference visits 114. The standard
+fixed-depth suite has **40 of 48 exact matches**.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
