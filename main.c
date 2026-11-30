@@ -1922,9 +1922,19 @@ static int late_retry_depth(int child_depth, int score, int best_score)
 /* Real moves have destinations 0..63. The root uses -1 for no move. */
 enum { NULL_MOVE_TO = -2 };
 
+/* The reference uses the plain board key for clocks 0 through 13.
+   From 14 onward, each group of eight plies gets its own key. */
+static int table_clock_group(int halfmove_clock)
+{
+    if (halfmove_clock < 14)
+        return 0;
+    return 1 + (halfmove_clock - 14) / 8;
+}
+
 static int same_table_position(const struct Position *a, const struct Position *b)
 {
-    return a->halfmove_clock == b->halfmove_clock && same_repetition_position(a, b);
+    return table_clock_group(a->halfmove_clock) == table_clock_group(b->halfmove_clock)
+           && same_repetition_position(a, b);
 }
 
 static struct TranspositionEntry *find_table_entry(struct SearchTable *table,

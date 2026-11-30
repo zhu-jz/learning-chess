@@ -1340,14 +1340,18 @@ class UciTests(unittest.TestCase):
     def test_selective_depth_on_a_mate_in_two(self):
         self.send("position fen 7k/8/4K3/8/1Q6/8/8/8 w - - 0 1\ngo depth 4\n")
         # The root reports the requested depth even when later moves are shortened.
-        # The reference finds Kf7 and mate in two at depth four here.
+        # Both engines find Kf7 and report mate in two at depth four.
         for depth, seldepth, kind, score, nodes, pv in [
                 (1, 1, "cp", 1150, 38, ["b4b1"]),
                 (2, 2, "cp", 1150, 69, ["b4b1"]),
                 (3, 2, "cp", 1074, 182, ["b4b1", "h8g8"]),
-                (4, 3, "cp", 1062, 240, ["b4b8", "h8g7", "b8b1"])]:
+                (4, 3, "mate", 2, 270, ["e6f7", "h8h7"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), (kind, score, nodes, pv))
-        self.expect("bestmove b4b8")
+        self.expect("bestmove e6f7")
+        # The reported line stops at Kh7. Play the final check on the board.
+        self.send("position fen 7k/8/4K3/8/1Q6/8/8/8 w - - 0 1 moves e6f7 h8h7 b4h4\n")
+        self.expect_check("black", True)
+        self.assertEqual(self.read_moves(), [])
         self.send("position startpos\ngo depth 1\n")
         self.assertEqual(self.read_search_info(1, 1), ("cp", 87, 35, ["e2e4"]))
         self.expect("bestmove e2e4")

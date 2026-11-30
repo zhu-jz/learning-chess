@@ -625,7 +625,12 @@ static void test_quiescence_bounds(void)
     expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 0);
     history.positions[1] = other_parent;
     expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 0);
-    checked.halfmove_clock++;
+    /* Clock 13 can reuse the evasion saved at clock 1. Clock 14 starts
+       a new group, so Black has to play Kg8 again. */
+    checked.halfmove_clock = 13;
+    history.positions[2] = checked;
+    expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 0);
+    checked.halfmove_clock = 14;
     history.positions[2] = checked;
     expect_queen_scout_nodes(&checked, 2, &history, &table, -901, -900, 1);
 
@@ -637,8 +642,10 @@ static void test_quiescence_bounds(void)
 
     /* Black still has Kg8, but the fifty-move rule already draws this
        visit. Even an exact table entry must give way to that result. */
-    checked.halfmove_clock = 100;
+    checked.halfmove_clock = 99;
     save_search_result(&table, &checked, NO_STATIC_EVAL, -900, 0, 2, BOUND_EXACT, 0, NULL);
+    checked.halfmove_clock = 100;
+    assert(find_table_entry(&table, &checked)->bound == BOUND_EXACT);
     stats.nodes = 0;
     assert(negamax(&checked, 0, 2, SCOUT_NODE, -901, -900,
                    -1, NULL, NULL, NULL, &stats, &result));
@@ -1058,10 +1065,19 @@ static void test_saved_static_eval(void)
     int count = table.position_count;
     assert(search_static_eval(&position, 0, &stats) == -400);
     assert(table.position_count == count);
-    position.halfmove_clock++;
+    position.halfmove_clock = 13;
+    assert(find_saved_move(&table, &position) == capture);
+    assert(search_static_eval(&position, 0, &stats) == -400);
+    assert(table.position_count == count);
+    position.halfmove_clock = 14;
     assert(find_saved_move(&table, &position) == NULL);
     assert(search_static_eval(&position, 0, &stats) == -400);
     assert(table.position_count == count + 1);
+    position.halfmove_clock = 21;
+    assert(search_static_eval(&position, 0, &stats) == -400);
+    assert(table.position_count == count + 1);
+    position.halfmove_clock = 22;
+    assert(find_table_entry(&table, &position) == NULL);
 }
 
 static void test_transposition_entry(void)
@@ -1089,12 +1105,12 @@ static void test_transposition_entry(void)
         expect_same_move(entry->move, capture);
     }
 
-    /* Fill the table with distinct clocks. Reusing an occupied slot must
+    /* Fill the table with distinct clock groups. Reusing an occupied slot must
        clear the old move and bound even when the new static score is zero. */
     struct Position fresh;
     set_start_position(&fresh);
     for (int i = 0; i < POSITION_SLOTS; i++) {
-        fresh.halfmove_clock = i;
+        fresh.halfmove_clock = 14 + 8 * i;
         assert(search_static_eval(&fresh, 0, &stats) == 0);
         entry = find_table_entry(&table, &fresh);
         assert(entry != NULL && entry->static_eval == 0);
@@ -1538,10 +1554,17 @@ static void test_table_mate_distance(void)
     assert(result.score == MATE_SCORE - 6 && stats.nodes == 0 && result.pv_length == 0);
 
     for (int sign = -1; sign <= 1; sign += 2) {
-        int saved = score_to_table(sign * (MATE_SCORE - 13), 3);
-        assert(saved == sign * (MATE_SCORE - 10));
-        assert(score_from_table(saved, 5, 89) == sign * (MATE_SCORE - 15));
-        assert(score_from_table(saved, 5, 90) == sign * (TABLE_MATE - 1));
+        /* Clocks 89 and 90 share an entry. Only at 89 do ten reversible
+           plies still fit within the reference's mate-score cutoff. */
+        position.halfmove_clock = 89;
+        save_search_result(&table, &position, 0, sign * (MATE_SCORE - 13),
+                           1, 3, BOUND_EXACT, 0, NULL);
+        struct TranspositionEntry *entry = find_table_entry(&table, &position);
+        assert(entry->score == sign * (MATE_SCORE - 10));
+        assert(score_with_table_bound(entry, &position, 5, 0) == sign * (MATE_SCORE - 15));
+        position.halfmove_clock = 90;
+        assert(find_table_entry(&table, &position) == entry);
+        assert(score_with_table_bound(entry, &position, 5, 0) == sign * (TABLE_MATE - 1));
     }
 }
 

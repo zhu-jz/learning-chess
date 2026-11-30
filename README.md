@@ -4670,6 +4670,43 @@ Those five cases give the same decisions in C and in the reference's
 starts the new entry at evaluation-only depth (−6). The fixed-depth
 comparison still has **32 of 48 exact results** through depth four.
 
+## Lesson 103 — When do two halfmove clocks share a table entry?
+
+Put White's king on e6, White's queen on b4, and Black's king on h8.
+During the depth-four search the reference reaches the same board by
+two routes. On that board the queen is on b1, the black king is on g8,
+and White is to move. The first route takes two quiet plies. The second
+takes four. At node 191 the reference finds the entry from clock 2,
+including its saved move Qa1, while searching at clock 4.
+
+The halfmove clock counts plies since the last pawn move or capture.
+The reference uses the ordinary board key for clocks 0 through 13.
+Starting at 14, it combines the board key with a number from
+`make_key((clock - 14) // 8)`. Even `make_key(0)` is nonzero, so 14
+starts a separate group.
+
+| Halfmove clocks | Entry used for the same board |
+| --- | --- |
+| 0–13 | One shared entry |
+| 14–21 | A second entry |
+| 22–29 | A third entry, with a new group every eight plies thereafter |
+
+Our C table already compares boards directly. `table_clock_group`
+returns 0, 1, 2, and so on for these ranges. Two positions can share a
+table entry when the groups match and the pieces, side to move, castling
+rights, and relevant en passant square agree.
+
+The actual clock still decides draws. For example, clocks 99 and 100
+belong to one group. If Black has a legal reply at clock 100 below the
+root, search returns the fifty-move draw before using a saved score
+from clock 99. Reading a saved mate score also uses the current clock
+to check how many reversible plies remain.
+
+In the queen ending both engines now choose **Kf7** at depth four and
+report **mate in two, 270 nodes**, with the line `e6f7 h8h7`. You can
+finish that line on the board with **Qh4#**. The fixed-depth comparison
+now has **33 of 48 exact results**, up from 32.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
