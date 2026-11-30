@@ -2044,7 +2044,8 @@ static void test_main_capture_stages(void)
     struct Move queen = legal_move_named(position, "d4g4");
     struct Move guarded_pawn = legal_move_named(position, "d4b4");
     struct Move free_pawn = legal_move_named(position, "d4d2");
-    int count = generate_main_moves(&position, moves, NULL, 0, 1);
+    struct QuietStage quiets = { 0 };
+    int count = generate_main_moves(&position, moves, NULL, 1, &quiets);
     assert(count == 14);
     /* Rxg4 displaces Rxd2, giving Rxb4 the first turn among tied pawns. */
     expect_same_move(moves[0], queen);
@@ -2057,16 +2058,18 @@ static void test_main_capture_stages(void)
     for (int i = 2; i < count - 1; i++)
         assert(!in_capture_stage(&position, moves[i]));
     expect_same_move(moves[count - 1], guarded_pawn);
+    free(quiets.candidates);
 
     /* The e3 knight can aim at the queen but is pinned to the king.
        Its swap still leaves hxg3 before bxc3 in the main search. */
     position = position_from_fen("4r2k/8/8/8/6q1/2p1N1p1/1P5P/4K3", "w", "-");
-    count = generate_main_moves(&position, moves, NULL, 0, 1);
+    count = generate_main_moves(&position, moves, NULL, 1, &quiets);
     assert(count == 7);
     expect_same_move(moves[0], legal_move_named(position, "h2g3"));
     expect_same_move(moves[1], legal_move_named(position, "b2c3"));
     for (int i = 2; i < count; i++)
         assert(!in_capture_stage(&position, moves[i]));
+    free(quiets.candidates);
     free(moves);
 }
 
@@ -2105,10 +2108,51 @@ static void test_partial_quiet_order(void)
             hints.quiet_history[WHITE][move.from][move.to] = -40;
     }
     const char *legal[] = { "h2h3", "h1f1", "h1g1", "e1d1", "e1d2", "e1e2", "h2h4" };
-    count = generate_main_moves(&position, moves, &hints, 0, 1);
+    struct QuietStage quiets = { 0 };
+    count = generate_main_moves(&position, moves, &hints, 1, &quiets);
     assert(count == 7);
+    begin_quiet_stage(&position, &quiets, &hints, 0, moves, 0);
     for (int i = 0; i < count; i++)
         expect_same_move(moves[i], legal_move_named(position, legal[i]));
+    free(quiets.candidates);
+    free(moves);
+    clear_move_hints(&hints);
+}
+
+static void test_quiet_stage_reads_current_history(void)
+{
+    struct Position position;
+    set_start_position(&position);
+    struct Move d4 = legal_move_named(position, "d2d4");
+    struct Move c4 = legal_move_named(position, "c2c4");
+    struct Move h3 = legal_move_named(position, "h2h3");
+    struct Move g3 = legal_move_named(position, "g2g3");
+    struct Move a3 = legal_move_named(position, "a2a3");
+    struct Move *moves = malloc(MAX_MOVES * sizeof(struct Move));
+    assert(moves != NULL);
+
+    for (int bonus = 0; bonus <= 128; bonus += 128) {
+        clear_move_hints(&hints);
+        hints.killers[0][0] = c4;
+        struct QuietStage quiets = { 0 };
+        int count = generate_main_moves(&position, moves, &hints, 1, &quiets);
+        assert(count == 20);
+        order_quiet_replies(&position, moves, count, hints.killers[0], NULL);
+        search_move_first(moves, count, &d4);
+        int first = first_ordinary_quiet(&position, moves, count, &d4, &hints, 0, NULL);
+        assert(first == 2);
+        /* Supply the feedback an earlier branch could have left for h3. */
+        update_quiet_history(&hints.quiet_history[WHITE][h3.from][h3.to], bonus);
+        begin_quiet_stage(&position, &quiets, &hints, 0, moves, first);
+        expect_same_move(moves[0], d4);
+        expect_same_move(moves[1], c4);
+        expect_same_move(moves[2], bonus ? h3 : a3);
+        update_quiet_history(&hints.quiet_history[WHITE][g3.from][g3.to], 512);
+        expect_same_move(moves[3], bonus ? a3 : legal_move_named(position, "b2b3"));
+        assert(move_index(moves + first, count - first, &d4) < 0);
+        assert(move_index(moves + first, count - first, &c4) < 0);
+        free(quiets.candidates);
+    }
     free(moves);
     clear_move_hints(&hints);
 }
@@ -3502,6 +3546,7 @@ int main(void)
     test_deferred_captures();
     test_main_capture_stages();
     test_partial_quiet_order();
+    test_quiet_stage_reads_current_history();
     test_quiet_move_limit();
     test_reply_history_pruning();
     test_capture_history();

@@ -4928,6 +4928,45 @@ white king on e1 and a black rook attacking f1. A high history score for
 castling moves h4 to the back of the list. Castling through f1 is then
 rejected, and h4 keeps its new place.
 
+## Lesson 110 — When are quiet moves scored?
+
+Suppose White has a saved move, d4, and a killer move, c4, in the
+starting position. The picker offers those two moves first. Searching
+either branch can update White's history. What should happen if h3
+earns a better score while the search is away from the root?
+
+The reference reads quiet history when it needs the first ordinary
+quiet move. We can see the timing by supplying a small history update
+between calls to the picker. All entries start equal in this example.
+
+| History update after d4 and c4 | First four moves offered |
+| --- | --- |
+| Leave the entries at zero | d4, c4, a3, b3 |
+| Give h3 two main-history points | d4, c4, h3, a3 |
+
+Those two points add 256 ordering units to h3. Now give g3 eight
+points just after the third move has been picked. The fourth move in
+each row stays the same. The picker has already sorted this batch.
+The new score can matter the next time a search starts a quiet stage.
+
+In C, `generate_main_moves` saves the quiet candidates and the depth
+at which the picker started. When the move loop reaches its first
+ordinary quiet, `begin_quiet_stage` applies Lesson 109's partial sort
+using the history at that moment. It copies legal moves into the space
+between the early moves and the deferred captures. Saved moves and
+killers participate in the sort if they belong to the quiet stage, then
+the copy skips any move already offered. An early cutoff can finish the
+node before any quiet scoring is needed.
+
+This changes a search result we first studied in Lesson 99. With White's
+king on c6 and pawn on c7 against a black king on a7, promoting to a
+queen leaves Black stalemated. Promoting to a rook leaves Black exactly
+one move. Both engines now report **mate in two** at depth three with
+`c7c8r` after **45 nodes**. At depth four both give the full line
+`c7c8r a7a6 c8a8` after **57 nodes**. The fixed-depth comparison now
+matches on best move, score, principal variation, and nodes in **40 of
+48 cases**.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

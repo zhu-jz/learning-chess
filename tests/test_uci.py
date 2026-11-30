@@ -1323,7 +1323,7 @@ class UciTests(unittest.TestCase):
         self.expect_search(2, "cp", 0, "h8g7", nodes=36)
         # A fail-high shortens the depth-three retry to depth two.
         self.send("ucinewgame\nposition fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1\n")
-        self.expect_search(3, "cp", 855, "c6d7", nodes=70)
+        self.expect_search(3, "mate", 2, "c7c8r", nodes=45)
         self.send("quit\n")
         self.expect_exit()
 
@@ -1386,7 +1386,7 @@ class UciTests(unittest.TestCase):
             ("fen 7k/8/8/3pP3/8/8/8/K7 w - d6 0 1", (0, 0, 85)),
             ("fen 7k/4P3/8/8/8/8/8/7K w - - 0 1", (0, 0, 0)),
             ("fen 7k/8/8/8/8/8/4p3/7K b - - 0 1", (0, 0, 0)),
-            (promotion, (0, 0, 0)),
+            (promotion, (0, 0, 0, 0)),
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", (0, 0, 0)),
             ("fen 7k/8/5KQ1/8/8/8/8/8 w - - 0 1", (0, 136, 136)),
             ("fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1", (0, 0, -125)),
@@ -1404,19 +1404,21 @@ class UciTests(unittest.TestCase):
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", 3): (-2568, -2568),
             ("startpos", 3): (182, 364),
             ("fen 7k/8/8/3pP3/8/8/8/K7 w - d6 0 1", 3): (297, 298),
-            (promotion, 3): (691, 1779),
             ("fen 8/8/8/8/8/5k2/4p3/r6K w - - 0 1", 1): (-2217, -2568),
         }
         for position, optimisms in positions:
             with self.subTest(position=position):
-                self.send("ucinewgame\nposition " + position + "\ngo depth 3\n")
-                reports = [self.read_search_info(depth) for depth in range(1, 4)]
+                last_depth = len(optimisms)
+                self.send(f"ucinewgame\nposition {position}\ngo depth {last_depth}\n")
+                reports = [self.read_search_info(depth) for depth in range(1, last_depth + 1)]
                 final_pv = reports[-1][3]
                 if position == kiwipete:
                     self.assertEqual(reports[1], ("cp", 74, 194, ["e2a6", "b4c3", "d2c3"]))
                 if position == promotion:
-                    self.assertEqual(reports[:2], [("cp", 856, 11, ["c7c8q"]),
-                                                   ("cp", 856, 21, ["c7c8q"])])
+                    self.assertEqual(reports, [("cp", 856, 11, ["c7c8q"]),
+                                               ("cp", 856, 21, ["c7c8q"]),
+                                               ("mate", 2, 45, ["c7c8r"]),
+                                               ("mate", 2, 57, ["c7c8r", "a7a6", "c8a8"])])
                 if position == "fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1":
                     self.assertEqual(reports, [("mate", -1, 23, ["h8h7"]),
                                                ("mate", -1, 25, ["h8h7", "g5g7"]),
@@ -1428,6 +1430,9 @@ class UciTests(unittest.TestCase):
                     # Play the known mating reply to verify its distance on the board.
                     if position == "fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1" and depth == 1:
                         pv = pv + ["g5g7"]
+                    if position == promotion and depth == 3:
+                        # The depth-four line supplies the rest of the reported mate.
+                        pv = pv + reports[3][3][1:]
                     command = "position " + position
                     if pv:
                         command += " moves " + " ".join(pv)

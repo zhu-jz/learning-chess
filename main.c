@@ -2385,18 +2385,48 @@ static int order_captures_first(const struct Position *position, struct Move mov
     return captures;
 }
 
+/* Keep the complete quiet list for scoring after the early moves return.
+   Illegal and remembered moves still take part in the partial sort. */
+struct QuietStage {
+    struct Move *candidates;
+    int count;
+    int depth;
+};
+
 static int generate_main_moves(const struct Position *position, struct Move moves[],
-                               const struct MoveHints *hints, int ply, int depth)
+                               const struct MoveHints *hints, int depth, struct QuietStage *quiets)
 {
     int count = collect_moves(position, moves, 0);
-    order_captures_first(position, moves, count, hints);
-    order_quiet_moves(position, moves, count, hints, ply, depth);
+    int captures = order_captures_first(position, moves, count, hints);
+    quiets->depth = depth;
+    quiets->count = count - captures;
+    quiets->candidates = NULL;
+    if (quiets->count > 0) {
+        quiets->candidates = malloc(quiets->count * sizeof(struct Move));
+        if (quiets->candidates == NULL)
+            return -1;
+        for (int i = 0; i < quiets->count; i++)
+            quiets->candidates[i] = moves[captures + i];
+    }
     int kept = 0;
     for (int i = 0; i < count; i++) {
         if (move_keeps_king_safe(position, moves[i]))
             moves[kept++] = moves[i];
     }
     return kept;
+}
+
+static void begin_quiet_stage(const struct Position *position, struct QuietStage *quiets,
+                              const struct MoveHints *hints, int ply, struct Move moves[], int first)
+{
+    order_quiet_moves(position, quiets->candidates, quiets->count, hints, ply, quiets->depth);
+    int next = first;
+    for (int i = 0; i < quiets->count; i++) {
+        struct Move move = quiets->candidates[i];
+        /* A quiet table move, killer or countermove already had its turn. */
+        if (move_index(moves, first, &move) < 0 && move_keeps_king_safe(position, move))
+            moves[next++] = move;
+    }
 }
 
 /* The reference scores all captures before it checks pins or the recapture
@@ -2813,10 +2843,15 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         if (ply >= 4)
             four_plies_back = hints->replies_at_ply[ply - 3];
     }
+    struct QuietStage quiets = { 0 };
     if (in_check) {
         count = generate_ordered_evasions(position, moves, hints, replies);
     } else {
-        count = generate_main_moves(position, moves, hints, ply, depth);
+        count = generate_main_moves(position, moves, hints, depth, &quiets);
+        if (count < 0) {
+            free(moves);
+            return 0;
+        }
         if (hints != NULL)
             order_quiet_replies(position, moves, count, hints->killers[ply], countermove);
         defer_losing_captures(position, moves, count, hints);
@@ -2825,7 +2860,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     int ordinary_start = count;
     int can_prune = ply > 0 && has_non_pawn_material(position);
     int limit_quiets = can_prune && !in_check;
-    if (limit_quiets)
+    if (!in_check)
         ordinary_start = first_ordinary_quiet(position, moves, count, preferred, hints, ply, countermove);
     int starting_alpha = alpha;
     /* Like the reference, learn from alternatives among the first 32 moves
@@ -2833,6 +2868,8 @@ static int negamax(const struct Position *position, int depth, int ply, int node
     struct Move failed_moves[32];
     int failed_count = 0;
     for (int i = 0; i < count; i++) {
+        if (i == ordinary_start)
+            begin_quiet_stage(position, &quiets, hints, ply, moves, i);
         /* An earlier move may have changed the depth for this sibling. */
         int move_limit = 3 + depth * depth;
         if (static_eval <= earlier_eval)
@@ -2844,12 +2881,14 @@ static int negamax(const struct Position *position, int depth, int ply, int node
                     ply, depth, i + 1, count - keep, stats->nodes);
 #endif
             count = keep;
+            ordinary_start = count;
             limit_quiets = 0;
         }
         struct Position child = *position;
         struct SearchResult reply;
         int child_depth = depth - 1;
         if (!apply_move(&child, moves[i])) {
+            free(quiets.candidates);
             free(moves);
             return 0;
         }
@@ -2893,6 +2932,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         }
         stats->move_stat_at_ply[ply] = 128 * (2 * last + two_back + four_back) + 64 * main_history - 4123;
         if (!enter_search_child(position, moves[i], &child, ply, history, hints, stats)) {
+            free(quiets.candidates);
             free(moves);
             return 0;
         }
@@ -2946,6 +2986,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
         if (history != NULL)
             history->count--;
         if (!success) {
+            free(quiets.candidates);
             free(moves);
             return 0;
         }
@@ -2986,6 +3027,7 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             break;
         }
     }
+    free(quiets.candidates);
     /* Only the full move loop can establish stalemate. Outside check,
        quiescence has already returned its stand-pat or tactical score. */
     if (count == 0)
