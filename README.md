@@ -5098,6 +5098,37 @@ previously visited 190 nodes. Both engines now report **Qg1, +1067 cp,
 188 nodes**. This endgame is outside the standard 12-position suite,
 which still has **40 of 48 exact matches**.
 
+## Lesson 114 — Which branches share a killer move?
+
+After **1.e4 e5 2.a3**, suppose Black tries **...h6** and it reaches
+beta. The search remembers h7h6 in its first killer slot at ply three.
+An older quiet reply, **...g6**, sits in the second slot. Can another
+branch try h6 first?
+
+| Where the search goes next | What happens to Black's ply-three slots |
+| --- | --- |
+| Back to the position after 1.e4, then down a different line, 1...c5 2.a3 | Both moves are still available. The focused test tries h6 first. |
+| Back to the root, then into a new main-search visit after 1.d4 | The visit at ply one clears both slots at ply three. |
+
+The reference stores one pair per ply. On entering the main search at
+ply `p`, it clears the pair at `p + 2`, before checking for a table
+cutoff. The grandchildren of that visit can then teach each other quiet
+replies. Entering a child at `p + 1` clears the slots at `p + 3`, so
+the pair at `p + 2` survives the switch between children.
+
+In C, `negamax` resets the two moves alongside the grandchild cutoff
+count. It checks that the killer row exists near the recursion limit.
+The test also visits the position after 1.d4 with an exact table entry.
+At depth zero, quiescence returns with h6 and g6 still in the slots.
+At depth one, main search empties both slots. Each visit plays zero
+moves. The reference gives the same result.
+
+The standard fixed-depth suite remains at **40 of 48 exact matches**.
+The change can still affect a UCI search. After **1.e4 c5 2.Nf3 d6
+3.d4 cxd4**, the depth-four C search still chooses **Bb5+**, but now
+visits **506 nodes**, up from 420. The reference chooses **Na3** in
+**410 nodes** on that position.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

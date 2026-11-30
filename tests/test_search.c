@@ -2996,6 +2996,55 @@ static void test_killer_search(void)
     assert(success && stats.nodes == 0 && result.pv_length == 0);
 }
 
+static void test_killer_lifetime(void)
+{
+    struct Position e4;
+    set_start_position(&e4);
+    assert(play_uci_move(&e4, "e2e4"));
+    struct Position branch = e4;
+    assert(play_uci_move(&branch, "e7e5"));
+    assert(play_uci_move(&branch, "a2a3"));
+    struct Move g6 = legal_move_named(branch, "g7g6");
+    struct Move h6 = legal_move_named(branch, "h7h6");
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    clear_move_hints(&hints);
+
+    /* Black learns two quiet moves at ply three under 1.e4. */
+    assert(negamax(&branch, 1, 3, SCOUT_NODE, -1, 0, -1, &g6, NULL, &hints, &stats, &result));
+    assert(negamax(&branch, 1, 3, SCOUT_NODE, -1, 0, -1, &h6, NULL, &hints, &stats, &result));
+    expect_same_move(hints.killers[3][0], h6);
+    expect_same_move(hints.killers[3][1], g6);
+
+    branch = e4;
+    assert(play_uci_move(&branch, "c7c5"));
+    struct Move a3 = legal_move_named(branch, "a2a3");
+    assert(negamax(&branch, 1, 2, SCOUT_NODE, -1, 0, -1, &a3, NULL, &hints, &stats, &result));
+    assert(play_uci_move(&branch, "a2a3"));
+    assert(negamax(&branch, 1, 3, SCOUT_NODE, -1, 0, -1, NULL, NULL, &hints, &stats, &result));
+    expect_move(result, "h7h6");
+
+    /* Switch to 1.d4. A horizon visit leaves both moves available. A
+       main-search visit clears them even if the table answers at once. */
+    struct Position d4;
+    set_start_position(&d4);
+    assert(play_uci_move(&d4, "d2d4"));
+    static struct SearchTable table;
+    stats.table = &table;
+    save_search_result(&table, &d4, 0, 0, 1, 1, BOUND_EXACT, 0, NULL);
+    remember_killer(&hints, 1, g6);
+    stats.nodes = 0;
+    assert(negamax(&d4, 0, 1, SCOUT_NODE, -1, 0, -1, NULL, NULL, &hints, &stats, &result));
+    expect_same_move(hints.killers[3][0], h6);
+    expect_same_move(hints.killers[3][1], g6);
+    assert(negamax(&d4, 1, 1, SCOUT_NODE, -1, 0, -1, NULL, NULL, &hints, &stats, &result));
+    assert(stats.nodes == 0);
+    expect_same_move(hints.killers[1][0], g6);
+    expect_same_move(hints.killers[2][0], a3);
+    expect_same_move(hints.killers[3][0], empty_move);
+    expect_same_move(hints.killers[3][1], empty_move);
+}
+
 static void test_countermoves(void)
 {
     struct Position position;
@@ -3670,6 +3719,7 @@ int main(void)
     test_quiet_escape_bonus();
     test_killer_ordering();
     test_killer_search();
+    test_killer_lifetime();
     test_countermoves();
     test_quiet_history();
     test_history_from_evaluation();

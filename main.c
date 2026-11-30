@@ -2679,9 +2679,14 @@ static int negamax(const struct Position *position, int depth, int ply, int node
             hints->replies_at_ply[ply] = NULL;
         if (ply == 0 || stats->root_window == 0)
             stats->root_window = beta - alpha;
-        /* Siblings share a cutoff count. Start a fresh count for the
-           grandchildren before the first child gets to search them. */
-        stats->cutoffs_at_ply[ply + 2] = 0;
+        /* The grandchildren of this visit share one pair of killers.
+           The first grandchild starts with empty slots and a fresh count. */
+        int grandchild = ply + 2;
+        if (hints != NULL && grandchild < MAX_SEARCH_PLY) {
+            hints->killers[grandchild][0] = empty_move;
+            hints->killers[grandchild][1] = empty_move;
+        }
+        stats->cutoffs_at_ply[grandchild] = 0;
         stats->move_number_at_ply[ply] = 0;
         stats->pv_at_ply[ply] = node_type == PV_NODE || (entry != NULL && entry->pv);
         stats->pv_at_ply[ply + 1] = 0;
