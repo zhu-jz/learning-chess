@@ -2692,7 +2692,9 @@ static int search_window(const struct Position *position, int depth, int ply, in
        capture. Repetition can also draw a branch. Checkmate above takes
        precedence; like the reference, the root still searches for a move. */
     if (ply > 0 && (position->halfmove_clock >= 100 || is_repetition(position, history))) {
-        result->score = 0;
+        /* Main search breaks ties between draws using the node count.
+           At the horizon and throughout quiescence a draw scores zero. */
+        result->score = depth > 0 ? draw_estimate(stats->nodes) : 0;
         free(moves);
         return 1;
     }

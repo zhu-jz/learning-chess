@@ -176,7 +176,7 @@ static void test_null_move(void)
     struct SearchStats stats = { 0 };
     struct SearchResult result;
     assert(negamax(&child, 1, 1, SCOUT_NODE, 0, 1, -1, NULL, NULL, NULL, &stats, &result));
-    assert(result.score == 0 && result.pv_length == 0 && stats.nodes == 0);
+    assert(result.score == -1 && result.pv_length == 0 && stats.nodes == 0);
 
     parent.halfmove_clock = INT_MAX;
     assert(!enter_null_child(&parent, &child, &history));
@@ -330,11 +330,22 @@ static void test_repetition(void)
     }
     struct SearchStats stats = { 0 };
     struct SearchResult result;
-    success = negamax(&a, 0, 5, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
-                      -1, NULL, &history, NULL, &stats, &result);
-    assert(success && result.score == 0 && result.pv_length == 0 && stats.nodes == 0);
-    assert(stats.deepest_pv_ply == 0);
-    assert(history.count == 6);
+    /* Use a wide window so an upcoming cycle cannot cut off the search
+       before it recognizes the completed return to the board after Na3. */
+    for (unsigned long long nodes = 8; nodes <= 9; nodes++) {
+        for (int depth = -1; depth <= 1; depth++) {
+            stats.nodes = nodes;
+            stats.deepest_pv_ply = 0;
+            success = negamax(&a, depth, 5, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                              -1, NULL, &history, NULL, &stats, &result);
+            int expected = 0;
+            if (depth > 0)
+                expected = nodes == 8 ? -1 : 1;
+            assert(success && result.score == expected && result.pv_length == 0);
+            assert(stats.nodes == nodes && history.count == 6);
+            assert(stats.deepest_pv_ply == (depth > 0 ? 5 : 0));
+        }
+    }
     a.repetition_plies = 0;
     assert(!is_repetition(&a, &history));
 
@@ -1912,8 +1923,8 @@ static void test_promotion_averages(void)
 
 static void test_aspiration_windows(void)
 {
-    /* Every root move reaches the fifty-move threshold, making the true
-       score zero at any positive depth. Synthetic estimates test edges. */
+    /* Every root move reaches the fifty-move threshold. At depth one
+       all children draw in quiescence, so all moves score zero. */
     struct Position position = position_from_fen("7k/8/8/8/8/8/8/K2Q4", "w", "-");
     position.halfmove_clock = 99;
     struct PositionHistory history;
@@ -1933,19 +1944,32 @@ static void test_aspiration_windows(void)
     previous.pv_length = 1;
     struct Move preferred = { 0, 9, EMPTY, -1, -1, -1 }; /* a1b2 */
     previous.pv[0] = preferred;
-    int estimates[] = { 0, 50, -50, 900, -900, MATE_SCORE, -MATE_SCORE };
-    /* Near mate the squared estimate opens the window wide enough for zero. */
-    unsigned long long expected_nodes[] = { 23, 46, 24, 46, 24, 23, 23 };
+    /* The preferred move reaches node eight, worth +1 to White. Across
+       retries, both the node count and the remaining depth can change. */
+    struct {
+        int estimate;
+        int score;
+        unsigned long long nodes;
+        const char *move;
+    } cases[] = {
+        { 0,           1, 23, "a1b2" },
+        { 50,          0, 46, "d1b1" },
+        { -50,         0, 24, "a1b2" },
+        { 900,         0, 46, "d1b1" },
+        { -900,        0, 24, "a1b2" },
+        { MATE_SCORE,  1, 23, "a1b2" },
+        { -MATE_SCORE, 1, 23, "a1b2" }
+    };
     for (int i = 0; i < 7; i++) {
         previous.score = 0;
-        stats.root_average[preferred.from][preferred.to][EMPTY] = estimates[i];
+        stats.root_average[preferred.from][preferred.to][EMPTY] = cases[i].estimate;
         stats.nodes = 7;
         stats.deepest_pv_ply = MAX_SEARCH_PLY;
         success = search_iteration(&position, 2, &previous, &history, NULL, &stats, &result);
-        assert(success && result.score == 0 && result.pv_length == 1);
-        assert(stats.nodes == 7 + expected_nodes[i] && stats.deepest_pv_ply == 1);
+        assert(success && result.score == cases[i].score && result.pv_length == 1);
+        assert(stats.nodes == 7 + cases[i].nodes && stats.deepest_pv_ply == 1);
         assert(result.selective_depth == 2);
-        expect_move(result, "a1b2");
+        expect_move(result, cases[i].move);
         check_pv(position, result, 0);
         assert(history.count == 1 && history.can_repeat[0] == 0);
         assert(same_repetition_position(&position, &history.positions[0]));
@@ -2048,7 +2072,7 @@ static void test_mate_distance_pruning(void)
         stats.deepest_pv_ply = 0;
         success = negamax(&position, 1, 5, PV_NODE, MATE_SCORE - 6, INFINITE_SCORE,
                           -1, NULL, NULL, NULL, &stats, &result);
-        assert(success && result.score == (i == 0 ? -MATE_SCORE + 5 : 0));
+        assert(success && result.score == (i == 0 ? -MATE_SCORE + 5 : -1));
         assert(stats.nodes == 0 && result.pv_length == 0);
     }
     set_start_position(&position);
@@ -3719,11 +3743,11 @@ int main(void)
     position.castling[WHITE_QUEENSIDE] = 1;
     position.halfmove_clock = 99;
     struct Move castle = { 4, 2, EMPTY, -1, 0, 3 }; /* e1c1, rook a1d1 */
-    stats.nodes = 0;
+    stats.nodes = 1; /* The castled child is node two, giving White +1. */
     stats.deepest_pv_ply = 0;
     success = negamax(&position, 2, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                       -1, &castle, NULL, NULL, &stats, &result);
-    assert(success && result.score == 0 && result.pv_length == 1);
+    assert(success && result.score == 1 && result.pv_length == 1);
     expect_move(result, "e1c1");
     check_pv(position, result, 0);
 

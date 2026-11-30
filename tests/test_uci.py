@@ -1305,7 +1305,7 @@ class UciTests(unittest.TestCase):
         for depth, score, nodes, pv in [
                 (1, 583, 35, ["a1b2"]),
                 (2, 583, 59, ["a1b2"]),
-                (3, 0, 153, ["a1b2", "h8g7"])]:
+                (3, 0, 153, ["a1b2", "h8g8"])]:
             self.assertEqual(self.read_search_info(depth, seldepth=depth), ("cp", score, nodes, pv))
         self.expect("bestmove a1b2")
         self.expect_state({"a1": "K", "d1": "Q", "h8": "k"}, halfmove=98)
@@ -1639,30 +1639,30 @@ class UciTests(unittest.TestCase):
         self.expect_exit()
 
     def test_fifty_move_threshold_and_root_choice(self):
-        for board, side, before_draw, at_draw in [
-                ("7k/8/8/8/8/8/8/K2Q4", "w", "a1b2", "d1b1"),
-                ("k2q4/8/8/8/8/8/8/7K", "b", "a8b7", "d8d1")]:
+        for board, side, before_draw, at_depth_one, at_depth_three in [
+                ("7k/8/8/8/8/8/8/K2Q4", "w", "a1b2", "d1b1", "d1c1"),
+                ("k2q4/8/8/8/8/8/8/7K", "b", "a8b7", "d8d1", "d8d2")]:
             for clock in [98, 99, 100, 101, 2147483647]:
                 self.send(f"ucinewgame\nposition fen {board} {side} - - {clock} 1\n")
                 # At 98, one quiet move leaves a position to evaluate. At 99,
                 # every quiet move reaches the draw threshold in the child.
-                bestmove = before_draw if clock == 98 else at_draw
+                bestmove = before_draw if clock == 98 else at_depth_one
                 self.expect_search(1, "cp", 583 if clock == 98 else 0, bestmove)
-                self.expect_search(3, "cp", 0, bestmove)
+                self.expect_search(3, "cp", 0, before_draw if clock == 98 else at_depth_three)
         self.send("quit\n")
         self.expect_exit()
 
     def test_fifty_move_draw_pv_stops_at_threshold(self):
         self.send("position fen 7k/8/8/8/8/8/8/K2Q4 w - - 99 1\ngo depth 3\n")
-        for depth, seldepth in [(1, 1), (2, 2), (3, 2)]:
-            self.assertEqual(self.read_search_info(depth, seldepth), ("cp", 0, 23 * depth, ["d1b1"]))
-        self.expect("bestmove d1b1")
+        for depth, seldepth, move in [(1, 1, "d1b1"), (2, 2, "d1b1"), (3, 2, "d1c1")]:
+            self.assertEqual(self.read_search_info(depth, seldepth), ("cp", 0, 23 * depth, [move]))
+        self.expect("bestmove d1c1")
         # The PV can end with legal replies and unequal material: it is a
         # counter draw, not stalemate or a stand-pat material evaluation.
-        self.send("position fen 7k/8/8/8/8/8/8/K2Q4 w - - 99 1 moves d1b1\n")
+        self.send("position fen 7k/8/8/8/8/8/8/K2Q4 w - - 99 1 moves d1c1\n")
         self.assertTrue(self.read_moves())
         self.expect_eval(-900)
-        self.expect_state({"a1": "K", "b1": "Q", "h8": "k"}, side="b", halfmove=100)
+        self.expect_state({"a1": "K", "c1": "Q", "h8": "k"}, side="b", halfmove=100)
         self.send("quit\n")
         self.expect_exit()
 
@@ -1725,6 +1725,17 @@ class UciTests(unittest.TestCase):
             self.read_search_info(depth)
         self.assertEqual(self.read_search_info(4), ("cp", 572, 213, ["a1b2", "h8h7", "b1c3"]))
         self.expect("bestmove a1b2")
+        self.send("quit\n")
+        self.expect_exit()
+
+    def test_completed_repetition_at_depth_three(self):
+        self.send("position fen 7k/8/8/8/8/8/8/KN5n w - - 0 1"
+                  " moves b1a3 h8g8 a3b1 g8h8 b1a3 h8g8 a3b1\n")
+        self.send("go depth 3\n")
+        self.read_search_info(1)
+        self.read_search_info(2)
+        self.assertEqual(self.read_search_info(3), ("cp", 0, 50, ["g8h8"]))
+        self.expect("bestmove g8h8")
         self.send("quit\n")
         self.expect_exit()
 

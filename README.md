@@ -5166,6 +5166,46 @@ The previous lesson visited **220 nodes**. This lesson and the reference
 visit **213**. The standard comparison still matches **40 of 48** results
 across depths one through four.
 
+## Lesson 116 — What score does a completed repetition return?
+
+Start with White's king on a1 and knight on b1, and Black's king on h8
+and rook on e8. Follow **1.Na3 Kg8 2.Nb1 Kh8 3.Na3** inside the search.
+Black now sees exactly the position after **1.Na3**, with Black to move
+both times. The branch ends here. What score should the search hand back
+to White?
+
+The reference gives the following scores from **Black's** point of view.
+The focused C test visits this same board with a wide search window.
+
+| Nodes already visited | Main search, one ply left | Quiescence, at or past the horizon |
+| ---: | ---: | ---: |
+| 8 | −1 | 0 |
+| 9 | +1 | 0 |
+
+These are internal score units. All three values print as `score cp 0`.
+Returning the score plays no move, so the node counter stays at eight
+or nine. White negates the returned score when comparing its moves.
+An internal difference of one can therefore change which move wins a tie
+in the printed scores.
+
+To see a completed repetition in UCI, give both players a knight and
+supply the preceding moves.
+
+```text
+position fen 7k/8/8/8/8/8/8/KN5n w - - 0 1 moves b1a3 h8g8 a3b1 g8h8 b1a3 h8g8 a3b1
+go depth 3
+```
+
+Black chooses **...Kh8**. The starting position has now occurred three
+times. Both engines report **0 cp in 50 nodes**, with just **g8h8** in
+the principal variation. The previous lesson used 51 nodes.
+
+The fifty-move rule uses this same return. For a visible example, put
+White's king on a1 and queen on d1, Black's king on h8, and set the
+halfmove clock to 99. Every legal move reaches 100. At depths one and
+two, both engines choose **Qb1**. At depth three, both choose **Qc1**,
+reporting **0 cp in 69 nodes**. The previous lesson still chose Qb1.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
