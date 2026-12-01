@@ -1526,15 +1526,21 @@ static void read_see_test_command(const struct Position *position)
 
 /* Read the destination before playing the move. For en passant and a
    non-capturing promotion the reference indexes the EMPTY victim entry. */
+static int capture_history_value(const struct Position *position, struct Move move,
+                                 const struct MoveHints *hints)
+{
+    if (hints == NULL)
+        return 0;
+    int victim = position->board[move.to];
+    int mover = position->board[move.from];
+    return hints->capture_history[mover][move.to][piece_type(victim)];
+}
+
 static int capture_score(const struct Position *position, struct Move move,
                          const struct MoveHints *hints)
 {
     int victim = position->board[move.to];
-    int mover = position->board[move.from];
-    int history = 0;
-    if (hints != NULL)
-        history = hints->capture_history[mover][move.to][piece_type(victim)];
-    return (7 * exchange_price(victim) + history) / 16;
+    return (7 * exchange_price(victim) + capture_history_value(position, move, hints)) / 16;
 }
 
 /* Outside check the picker generates queen promotions with captures.
@@ -1986,8 +1992,7 @@ static int opposite_scout(int node_type)
 
 /* A reduction is measured in 1024ths of a ply. Round the two logarithms
    separately, as in the reference's table indexed by depth and move number. */
-static int late_scout_depth(int depth, int move_number, int improving, int window,
-                            int root_window, int adjustment, int move_stat)
+static int base_move_reduction(int depth, int move_number, int improving, int window, int root_window)
 {
     int depth_weight = (int)(21.14 * log(depth));
     int move_weight = (int)(21.14 * log(move_number));
@@ -1995,6 +2000,13 @@ static int late_scout_depth(int depth, int move_number, int improving, int windo
     int reduction = scale + 1239 - window * 795 / root_window;
     if (!improving && scale > 1341)
         reduction += 1135;
+    return reduction;
+}
+
+static int late_scout_depth(int depth, int move_number, int improving, int window,
+                            int root_window, int adjustment, int move_stat)
+{
+    int reduction = base_move_reduction(depth, move_number, improving, window, root_window);
     reduction += adjustment;
     int divisor = depth > 7 && depth < 19 ? 15000 : 10500;
     reduction -= (move_stat / divisor) * 1024;
@@ -3306,7 +3318,28 @@ static int search_window(const struct Position *position, int depth, int ply, in
         int two_back = reply_value(two_plies_back, piece, to);
         int four_back = reply_value(four_plies_back, piece, to);
         if (can_prune && result->score > TABLEBASE_LOSS) {
-            if (!is_quiet_move(position, moves[i]) || is_in_check(&child, child.side_to_move)) {
+            int gives_check = is_in_check(&child, child.side_to_move);
+            int victim = position->board[moves[i].to];
+            if (victim != EMPTY && !in_check && !gives_check && node_type != PV_NODE) {
+                /* Estimate how much this capture could add at its likely search depth. */
+                int reduction = base_move_reduction(depth, i + 1, static_eval > earlier_eval,
+                                                    beta - alpha, stats->root_window);
+                int estimated_depth = child_depth - reduction / 1024;
+                if (estimated_depth < 0)
+                    estimated_depth = 0;
+                int estimate = static_eval + exchange_price(victim) + 424 + 138 * estimated_depth
+                             + capture_history_value(position, moves[i], hints) / 7;
+                if (estimated_depth < 7 && estimate < alpha) {
+#ifdef TRACE_SEARCH_MOVES
+                    char skipped[6];
+                    move_to_string(moves[i], skipped);
+                    fprintf(stderr, "capture-futility ply %d move %s depth %d estimate %d alpha %d nodes %llu\n",
+                            ply, skipped, estimated_depth, estimate, alpha, stats->nodes);
+#endif
+                    continue;
+                }
+            }
+            if (!is_quiet_move(position, moves[i]) || gives_check) {
                 /* With more depth, allow a larger material loss on this square. */
                 int threshold = -214 * depth;
                 if (!exchange_reaches(position, moves[i], threshold)) {

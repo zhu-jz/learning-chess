@@ -5588,6 +5588,48 @@ and **…Nfxd5** at node 149. The previous C engine searched all three.
 The depth-two total drops from 199 to the reference's **196 nodes**, with
 the same line `e2a6 b4c3 d2c3`.
 
+## Lesson 127 — When can the search skip a capture before testing the exchange?
+
+Search Kiwipete one ply deeper than in Lesson 126.
+
+```text
+ucinewgame
+position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1
+go depth 4
+```
+
+At node 318, White is considering **gxh3**. This scout is asking whether
+White can beat alpha, currently 155. The static evaluation is −420, and
+the black pawn on h3 is worth 208 in the engine's internal units. How
+much room should the search allow for the capture to do better?
+
+```text
+estimate = static evaluation + victim value + 424
+         + 138 * estimated depth + capture history / 7
+```
+
+The estimated depth comes from the same base reduction used for late
+moves. Subtract its whole plies from the child depth, with a minimum
+result of zero. Here the estimated depth is zero. The history entry for
+this pawn capture is −1057, contributing −151. That gives
+**−420 + 208 + 424 − 151 = 61**. Since 61 is below 155, both engines
+skip the move before testing the exchange or counting a child. Equality
+keeps the move for the exchange test. The estimate only decides whether
+to search this candidate. The score returned still comes from moves
+actually searched.
+
+This shortcut applies below the root in a scout search, once the moving
+side has non-pawn material and an earlier move has scored above the
+tablebase-loss bound. The estimated depth must be below seven, the mover
+must be out of check, and the capture must land on an occupied square
+without giving check. That last pair of conditions lets en passant and
+checking captures pass through to the exchange test.
+
+The depth-four result is **Bxa6**, **+74 cp**, and
+`e2a6 b4c3 d2c3 h3g2 f3g2`. The node count drops from 407 to **395**.
+Both engines play the same 395 moves in the same order, including the
+earlier iterations.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

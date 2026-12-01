@@ -934,6 +934,52 @@ static void test_quiescence_capture_order(void)
     free(moves);
 }
 
+static void test_main_capture_futility(void)
+{
+    /* White tries Ka2 first and cxd4 second. Material is even, so the depth-zero
+       estimate for taking a pawn is 0 + 208 + 424, before capture history. */
+    struct Position position = position_from_fen("6nk/8/8/8/3p4/2P5/8/KN6", "w", "-");
+    struct Move step = legal_move_named(position, "a1a2");
+    struct Move capture = legal_move_named(position, "c3d4");
+    struct {
+        int depth, alpha, history, searched_capture;
+    } cases[] = {
+        { 1, 632,  0, 1 },  /* Equality keeps the capture. */
+        { 1, 633,  0, 0 },
+        { 1, 632, -6, 1 },  /* -6 / 7 rounds toward zero. */
+        { 1, 632, -7, 0 },
+        { 1, 633,  7, 1 },
+        { 2, 633,  0, 0 },  /* The base reduction still leaves zero plies. */
+        { 3, 770,  0, 1 },  /* One estimated ply adds 138. */
+        { 3, 771,  0, 0 }
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        clear_move_hints(&hints);
+        hints.capture_history[WHITE_PAWN][capture.to][WHITE_PAWN] = cases[i].history;
+        struct SearchStats stats = { 0 };
+        stats.root_window = 39;
+        struct SearchResult result;
+        int alpha = cases[i].alpha;
+        assert(negamax(&position, cases[i].depth, 1, SCOUT_NODE, alpha, alpha + 1,
+                       -1, &step, NULL, &hints, &stats, &result));
+        if (cases[i].searched_capture) {
+            expect_same_move(result.pv[0], capture);
+            assert(result.score == 100);
+        } else {
+            expect_same_move(result.pv[0], step);
+            assert(result.score == 0);
+        }
+    }
+
+    /* Put the black king on e5. Now cxd4+ forces a reply even with alpha
+       above 632. The three played moves are Ka2, cxd4+, and ...Kxd4. */
+    position = position_from_fen("6n1/8/8/4k3/3p4/2P5/8/KN6", "w", "-");
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    assert(negamax(&position, 1, 1, SCOUT_NODE, 633, 634, -1, &step, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 3);
+}
+
 static void test_quiescence_futility(void)
 {
     /* cxd4 is the only capture. The test evaluator gives zero for equal
@@ -4143,6 +4189,7 @@ int main(void)
     test_quiescence_move_selection();
     test_quiescence_capture_order();
     test_quiescence_futility();
+    test_main_capture_futility();
     test_quiescence_exchange_threshold();
     test_position_corrections();
     test_rook_correction();
