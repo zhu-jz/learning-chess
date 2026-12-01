@@ -2,11 +2,11 @@
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "correction_keys.h"
 #include "nnue_weights.h"
 
 enum Piece {
@@ -1136,6 +1136,64 @@ static int repetition_ep_file(const struct Position *position)
     return -1;
 }
 
+static uint64_t piece_square_key[PIECE_COUNT][64];
+static uint64_t castling_key[16];
+static uint64_t en_passant_key[8];
+static uint64_t black_to_move_key;
+static uint64_t no_pawns_key;
+
+/* The shifts advance the generator. The product supplies the table value.
+   Unsigned 64-bit arithmetic keeps the low 64 bits at each step. */
+static uint64_t next_zobrist_key(uint64_t *state)
+{
+    uint64_t value = *state;
+    value ^= value >> 12;
+    value ^= value << 25;
+    value ^= value >> 27;
+    *state = value;
+    return value * 2685821657736338717ULL;
+}
+
+static void init_position_keys(void)
+{
+    uint64_t state = 1070372;
+    /* Our piece codes already run from White pawn to king, then Black
+       pawn to king. The reference draws the numbers in this order. */
+    for (int piece = WHITE_PAWN; piece <= BLACK_KING; piece++) {
+        for (int square = 0; square < 64; square++)
+            piece_square_key[piece][square] = next_zobrist_key(&state);
+    }
+    for (int file = 0; file < 8; file++)
+        en_passant_key[file] = next_zobrist_key(&state);
+    for (int rights = 0; rights < 16; rights++)
+        castling_key[rights] = next_zobrist_key(&state);
+    black_to_move_key = next_zobrist_key(&state);
+    no_pawns_key = next_zobrist_key(&state);
+}
+
+static uint64_t position_key(const struct Position *position)
+{
+    /* K, Q, k and q have weights 1, 2, 4 and 8. Even no rights (index
+       zero) contributes a generated number to the position key. */
+    int rights = 0;
+    for (int right = 0; right < 4; right++) {
+        if (position->castling[right])
+            rights += 1 << right;
+    }
+    uint64_t key = castling_key[rights];
+    for (int square = 0; square < 64; square++) {
+        int piece = position->board[square];
+        if (piece != EMPTY)
+            key ^= piece_square_key[piece][square];
+    }
+    if (position->side_to_move == BLACK)
+        key ^= black_to_move_key;
+    int file = repetition_ep_file(position);
+    if (file >= 0)
+        key ^= en_passant_key[file];
+    return key;
+}
+
 static int same_repetition_rights(const struct Position *a, const struct Position *b)
 {
     for (int right = 0; right < 4; right++) {
@@ -2131,14 +2189,15 @@ static void save_search_result(struct SearchTable *table, const struct Position 
 /* Rebuild the four history indices from the pieces on the board. */
 static struct CorrectionIndex correction_index(const struct Position *position)
 {
-    struct CorrectionIndex index = { 6954, 0, { 0, 0 } };
+    struct CorrectionIndex index = { 0 };
+    index.pawn = no_pawns_key % 16384;
     for (int square = 0; square < 64; square++) {
         int piece = position->board[square];
         if (piece == EMPTY)
             continue;
         int type = piece_type(piece);
         int color = piece_color(piece);
-        int key = correction_keys[color][type - WHITE_PAWN][square];
+        int key = piece_square_key[piece][square] % 16384;
         if (type == WHITE_PAWN)
             index.pawn ^= key;
         else {
@@ -3599,6 +3658,7 @@ int main(void)
     char line[4096];
     char *command;
 
+    init_position_keys();
     set_start_position(&position);
     history.count = 0;
     remember_position(&history, &position);
@@ -3620,6 +3680,11 @@ int main(void)
             read_position_command(&position, &history);
         } else if (strcmp(command, "d") == 0) {
             print_board(&position);
+        } else if (strcmp(command, "key") == 0) {
+            if (strtok(NULL, " \t\r") != NULL)
+                puts("info string Invalid key command");
+            else
+                printf("info string key %016llx\n", (unsigned long long)position_key(&position));
         } else if (strcmp(command, "attacked") == 0) {
             read_attack_command(&position);
         } else if (strcmp(command, "check") == 0) {

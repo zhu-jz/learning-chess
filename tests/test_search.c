@@ -3681,6 +3681,7 @@ static void test_history_penalties(void)
 
 int main(void)
 {
+    init_position_keys();
     struct SearchStats stats = { 0 };
     struct Position position;
     struct SearchResult result;

@@ -257,6 +257,31 @@ class UciTests(unittest.TestCase):
         self.send("quit\n")
         self.expect_exit()
 
+    def test_position_key(self):
+        # Raw position keys from the reference, before its table-clock adjustment.
+        castles = "fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"
+        pinned = "fen 4r2k/8/8/3pP3/8/8/8/4K3 w -"
+        for position, key in [
+                ("startpos", "8f8f01d4562f59fb"),
+                ("startpos moves g1f3 g8f6 f3g1 f6g8", "8f8f01d4562f59fb"),
+                ("startpos moves e2e4", "b46022469e3dd31b"),
+                ("fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 17 42",
+                 "b46022469e3dd31b"),
+                ("startpos moves e2e4 d7d5 e4d5", "06b960aabfbb9995"),
+                (castles + " moves e1g1", "d5e2ad9d9aca275a"),
+                (castles + " moves e1g1 e8c8", "021bbe5aa02e36bf"),
+                (pinned + " d6 0 1", "aa1c0cc13e6544fb"),
+                (pinned + " - 0 1", "c6f337d2231098b9"),
+                ("fen 7k/8/8/3pP3/8/8/8/K7 w - d6 0 1 moves e5d6", "b056171256e69970"),
+                ("fen 8/k1P5/2K5/8/8/8/8/8 w - - 0 1 moves c7c8r", "82deba6a8ab39758"),
+                ("fen 7k/8/8/8/8/8/1p6/R6K b - - 0 1 moves b2a1q", "576d311002e6d55a")]:
+            with self.subTest(position=position):
+                self.send("position " + position + "\nkey\n")
+                self.expect("info string key " + key)
+        self.send("key extra\nquit\n")
+        self.expect("info string Invalid key command")
+        self.expect_exit()
+
     def test_en_passant_without_available_capture(self):
         self.send("position fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/"
                   "RNBQKBNR b KQkq e3 0 1\n")

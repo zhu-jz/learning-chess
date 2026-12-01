@@ -3854,7 +3854,9 @@ which correction carried over.
 `correction_index` scans the board once. A pawn contributes its color
 and square to the pawn index. A knight or bishop contributes its color,
 type and square to the minor-piece index. A promotion to a bishop
-therefore changes both indices. The square keys are in `correction_keys.h`.
+therefore changes both indices. This lesson stored the low 14 bits of
+each square key in `correction_keys.h`. Lesson 120 generates the full
+keys and takes those same bits when building the indices.
 
 On later updates, the current minor-piece entry affects how much it
 changes. For example, a bonus of −256 gives a change of −300. From
@@ -5303,6 +5305,46 @@ A quiescence scout can also read a bound that main search saved. Once
 the search passes the draw and mate-distance checks, it probes the table.
 If the scout still needs to establish mate, quiescence returns the score
 directly. Main search passes it through the usual table-saving code.
+
+## Lesson 120 — How does a board get its position key?
+
+Try the teaching command `key` before and after both knights go out and
+come home.
+
+```text
+position startpos
+key
+info string key 8f8f01d4562f59fb
+position startpos moves g1f3 g8f6 f3g1 f6g8
+key
+info string key 8f8f01d4562f59fb
+```
+
+Four moves have passed, but the pieces, player to move, castling rights
+and en passant possibilities are the same. Those are the ingredients
+of the **Zobrist position key**. The halfmove and fullmove counters
+contribute nothing to this number. The reference applies its halfmove
+clock adjustment separately when it looks in the search table.
+
+`init_position_keys` starts a 64-bit number generator with the reference
+seed, 1070372. It fills 64 squares for each of the twelve colored pieces,
+starting with a white pawn on a1. Then it draws eight en passant file
+keys, sixteen castling keys, a Black-to-move key and a key for the empty
+pawn structure. That last value starts the pawn correction index only.
+
+`position_key` scans the board and combines its ingredients with the C
+XOR operator, `^`. XORing a number twice cancels it. For example, after
+**1.e4**, removing the white pawn on e2, adding it on e4 and switching
+the player produces **b46022469e3dd31b**. Black has no pawn attacking e3,
+so the en passant file contributes nothing. If a pawn attacks the target,
+the key includes the target's file even when that pawn is pinned. Castling contributes
+one number for the whole combination of rights, including the combination
+with all four rights gone.
+
+The C code recomputes the key from the current board whenever you ask for
+it. The reference updates its key as it makes each move. This gives us two
+ways to check captures, castling, en passant and promotions against one
+another. Choosing a transposition-table slot comes in the next lesson.
 
 ## Build and try it
 
