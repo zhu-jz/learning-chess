@@ -76,14 +76,18 @@ struct SearchResult {
     struct Move pv[MAX_SEARCH_PLY];
 };
 
-/* The old evaluation and move lists each held 64 positions. */
-enum { POSITION_SLOTS = 128 };
+/* The reference budgets 56 bytes for the table header and 44 per entry.
+   Match its 1 MiB group count while keeping our C fields unpacked. */
+enum {
+    ENTRIES_PER_GROUP = 3,
+    TABLE_GROUPS = (1024 * 1024 - 56) / (ENTRIES_PER_GROUP * 44)
+};
 enum ScoreBound { BOUND_NONE, BOUND_UPPER, BOUND_LOWER, BOUND_EXACT };
 
 enum { NO_STATIC_EVAL = MATE_SCORE + 2, EVAL_ONLY_DEPTH = -6 };
 
 struct TranspositionEntry {
-    struct Position position;
+    uint16_t key_tag;        /* Low 16 bits of the search key. */
     struct Move move;        /* from == -1 until a move raises alpha. */
     int static_eval;         /* Before history correction, or NO_STATIC_EVAL. */
     int score;               /* Side-to-move score, with mate distance from this board. */
@@ -92,10 +96,14 @@ struct TranspositionEntry {
     enum ScoreBound bound;   /* BOUND_NONE until there is a searched score. */
 };
 
+struct TableGroup {
+    struct TranspositionEntry entries[ENTRIES_PER_GROUP];
+    int used;
+    int next_to_replace;
+};
+
 struct SearchTable {
-    struct TranspositionEntry positions[POSITION_SLOTS];
-    int position_count;
-    int next_position;
+    struct TableGroup groups[TABLE_GROUPS];
 };
 
 struct CorrectionHistory {
@@ -1990,19 +1998,40 @@ static int late_retry_depth(int child_depth, int score, int best_score)
 /* Real moves have destinations 0..63. The root uses -1 for no move. */
 enum { NULL_MOVE_TO = -2 };
 
-/* The reference uses the plain board key for clocks 0 through 13.
-   From 14 onward, each group of eight plies gets its own key. */
-static int table_clock_group(int halfmove_clock)
+static void clear_search_table(struct SearchTable *table)
 {
-    if (halfmove_clock < 14)
-        return 0;
-    return 1 + (halfmove_clock - 14) / 8;
+    memset(table, 0, sizeof(*table));
 }
 
-static int same_table_position(const struct Position *a, const struct Position *b)
+/* The reference uses the plain board key for clocks 0 through 13.
+   From 14 onward, each group of eight plies gets its own key. */
+static uint64_t search_table_key(const struct Position *position)
 {
-    return table_clock_group(a->halfmove_clock) == table_clock_group(b->halfmove_clock)
-           && same_repetition_position(a, b);
+    uint64_t key = position_key(position);
+    if (position->halfmove_clock >= 14) {
+        uint64_t clock_group = (position->halfmove_clock - 14) / 8;
+        key ^= clock_group * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
+    }
+    return key;
+}
+
+static int table_group_index(uint64_t key)
+{
+    /* Divide the full range of keys evenly among the groups. The group
+       number is the high 64 bits of key * TABLE_GROUPS. Multiply the two
+       halves separately so each product fits in an ordinary uint64_t. */
+    uint64_t low_product = (key & UINT32_MAX) * TABLE_GROUPS;
+    uint64_t high_product = (key >> 32) * TABLE_GROUPS + (low_product >> 32);
+    return (int)(high_product >> 32);
+}
+
+static struct TranspositionEntry *find_in_group(struct TableGroup *group, uint16_t tag)
+{
+    for (int i = 0; i < group->used; i++) {
+        if (group->entries[i].key_tag == tag)
+            return &group->entries[i];
+    }
+    return NULL;
 }
 
 static struct TranspositionEntry *find_table_entry(struct SearchTable *table,
@@ -2010,31 +2039,35 @@ static struct TranspositionEntry *find_table_entry(struct SearchTable *table,
 {
     if (table == NULL)
         return NULL;
-    for (int i = 0; i < table->position_count; i++) {
-        if (same_table_position(&table->positions[i].position, position))
-            return &table->positions[i];
-    }
-    return NULL;
+    uint64_t key = search_table_key(position);
+    return find_in_group(&table->groups[table_group_index(key)], (uint16_t)key);
 }
 
 static struct TranspositionEntry *entry_for_position(struct SearchTable *table,
                                                      const struct Position *position)
 {
-    struct TranspositionEntry *entry = find_table_entry(table, position);
+    uint64_t key = search_table_key(position);
+    struct TableGroup *group = &table->groups[table_group_index(key)];
+    uint16_t tag = (uint16_t)key;
+    struct TranspositionEntry *entry = find_in_group(group, tag);
     if (entry != NULL)
         return entry;
 
-    entry = &table->positions[table->next_position];
-    entry->position = *position;
+    if (group->used < ENTRIES_PER_GROUP) {
+        entry = &group->entries[group->used];
+        group->used++;
+    } else {
+        /* For now, take turns replacing the three entries in a full group. */
+        entry = &group->entries[group->next_to_replace];
+        group->next_to_replace = (group->next_to_replace + 1) % ENTRIES_PER_GROUP;
+    }
+    entry->key_tag = tag;
     entry->move.from = -1;
     entry->static_eval = NO_STATIC_EVAL;
     entry->pv = 0;
     entry->score = 0;
     entry->depth = EVAL_ONLY_DEPTH;
     entry->bound = BOUND_NONE;
-    table->next_position = (table->next_position + 1) % POSITION_SLOTS;
-    if (table->position_count < POSITION_SLOTS)
-        table->position_count++;
     return entry;
 }
 
@@ -3488,7 +3521,7 @@ static void read_go_command(const struct Position *position, const struct Positi
     clear_move_hints(&hints);
     /* Count all work for this go command, including the shallower searches. */
     static struct SearchTable table;
-    table.position_count = table.next_position = 0;
+    clear_search_table(&table);
     struct SearchStats stats = { 0 };
     stats.table = &table;
     stats.corrections = corrections;

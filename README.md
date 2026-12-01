@@ -5346,6 +5346,48 @@ it. The reference updates its key as it makes each move. This gives us two
 ways to check captures, castling, en passant and promotions against one
 another. Choosing a transposition-table slot comes in the next lesson.
 
+## Lesson 121 — Where does the search look for a saved position?
+
+In the starting position, the board key is `8f8f01d4562f59fb`. When
+search wants a saved move or score, it goes straight to group **4454**
+and looks for the tag **59fb**. It examines at most three entries.
+Both the main search and quiescence use this lookup.
+
+The comparison suite gives the reference a 1 MiB hash table. Its 64-bit
+Python layout budgets 56 bytes for the header and 44 for each entry.
+That leaves room for **7,943 groups** of three. The C table has the same
+number of groups. Each entry is an ordinary struct with named fields.
+
+Two parts of the lookup are worth following in the code.
+
+1. `search_table_key` starts with the board key from Lesson 120. Clocks
+   0 through 13 use it directly. At clock 14, the search mixes in the
+   reference's number for the first eight-ply clock group. The starting
+   board then goes to group 4826. It stays there through clock 21 and
+   moves to group 7069 at clock 22. This lets a search near the fifty-move
+   draw have its own saved result.
+2. `table_group_index` scales the unsigned 64-bit key into the range
+   0 through 7942. On paper, multiply the key by 7943 and discard the
+   low 64 bits. In C, we multiply each 32-bit half separately and carry
+   the upper half of the low product into the high product. The low 16
+   bits of the original search key supply the tag. Two keys with both
+   the same group and the same tag share an entry, just as in the reference.
+
+The collision test starts with White's king on a1 and rook on b1,
+Black's queen on g1 and king on h8. It saves **Rxg1** in group 6669.
+Adding pawns gives us three other boards with different tags in that
+same group. The first two fit alongside the saved capture. Saving the
+third reuses its slot and clears the old move. All the while, the
+starting position's score is still available in group 4454.
+
+One change shows up in Kiwipete at depth three. Both engines now report
++74 cp and the line `e2a6 b4c3 d2c3 h3g2 f3g2`. The C search visits
+314 nodes and the reference visits 289. This case still counts as a
+difference in the fixed-depth suite.
+
+For this lesson a full group replaces its entries in turn. The next
+lesson covers how the reference chooses an entry using depth and age.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

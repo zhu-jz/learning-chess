@@ -13,6 +13,15 @@
 
 /* Tests reset the worker before each independent search experiment. */
 static struct MoveHints hints;
+static struct SearchTable table;
+
+static int saved_position_count(void)
+{
+    int count = 0;
+    for (int i = 0; i < TABLE_GROUPS; i++)
+        count += table.groups[i].used;
+    return count;
+}
 
 static struct Position position_from_fen(char *pieces, char *side, char *en_passant)
 {
@@ -562,7 +571,7 @@ static void test_late_move_scout(void)
     struct Move late = legal_move_named(position, "a2a4");
     struct Position a3 = position, a4 = position;
     assert(apply_move(&a3, first) && apply_move(&a4, late));
-    static struct SearchTable table;
+    clear_search_table(&table);
     save_search_result(&table, &a3, 100, 50, 3, 2, BOUND_LOWER, 0, NULL);
     save_search_result(&table, &a4, 100, -1, 1, 2, BOUND_UPPER, 0, NULL);
     struct SearchStats stats = { 0 };
@@ -692,7 +701,7 @@ static void test_quiescence_bounds(void)
     struct PositionHistory history = { 0 };
     remember_position(&history, &root);
     remember_position(&history, &checked);
-    static struct SearchTable table;
+    clear_search_table(&table);
     expect_queen_scout_nodes(&checked, 1, &history, &table, -901, -900, 1);
     struct Move *evasion = find_saved_move(&table, &checked);
     assert(evasion != NULL);
@@ -712,7 +721,7 @@ static void test_quiescence_bounds(void)
     assert(result.score == -900 && stats.nodes == 1);
     expect_move(result, "h8g8");
 
-    table.position_count = table.next_position = 0;
+    clear_search_table(&table);
     expect_queen_scout_nodes(&checked, 1, &history, &table, -900, -899, 1);
     expect_queen_scout_nodes(&checked, 1, &history, &table, -901, -900, 1); /* Upper too high. */
 
@@ -763,7 +772,7 @@ static void test_quiescence_pv(void)
     struct Move rook = legal_move_named(child, "d8d1");
     struct PositionHistory history = { 0 };
     remember_position(&history, &position);
-    static struct SearchTable table;
+    clear_search_table(&table);
     struct SearchStats stats = { 0 };
     stats.table = &table;
     int score = -MATE_SCORE + 2;
@@ -919,7 +928,7 @@ static void test_quiescence_futility(void)
     assert(stats.nodes == 1 && result.score == 100);
 
     /* A table bound can raise stand pat. The futility base still uses zero. */
-    static struct SearchTable table;
+    clear_search_table(&table);
     stats.table = &table;
     struct PositionHistory history = { 0 };
     remember_position(&history, &position);
@@ -982,7 +991,7 @@ static void test_position_corrections(void)
     assert(index.pawn == 2985 && index.minor == 13570);
     assert(index.non_pawn[WHITE] == 4044 && index.non_pawn[BLACK] == 4978);
     static struct CorrectionHistory history[2];
-    static struct SearchTable table;
+    clear_search_table(&table);
     struct SearchStats stats = { 0 };
     stats.table = &table;
     stats.corrections = history;
@@ -1087,7 +1096,7 @@ static void test_stand_pat_score(void)
 {
     struct Position position;
     set_start_position(&position);
-    static struct SearchTable table;
+    clear_search_table(&table);
     struct SearchStats stats = { 0 };
     stats.table = &table;
 
@@ -1135,7 +1144,7 @@ static void test_first_stand_pat_cutoff(void)
     /* White can take the queen on g1. A low beta can end the search
        before White plays Rxg1. Keep the raw score and the bound apart. */
     struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
-    static struct SearchTable table;
+    clear_search_table(&table);
     static struct CorrectionHistory corrections[2];
     struct SearchStats stats = { 0 };
     stats.table = &table;
@@ -1166,7 +1175,7 @@ static void test_saved_static_eval(void)
     /* Before Rxg1, White is down a queen for a rook. After the capture,
        White is a rook ahead. The table must be able to return both scores. */
     struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
-    static struct SearchTable table;
+    clear_search_table(&table);
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct PositionHistory history = { 0 };
@@ -1193,30 +1202,50 @@ static void test_saved_static_eval(void)
     assert(capture != NULL);
     expect_same_move(*capture, legal_move_named(position, "b1g1"));
     assert(entry->bound == BOUND_UPPER && entry->score == 500 && result.score == 500);
-    int count = table.position_count;
+    int count = saved_position_count();
     assert(search_static_eval(&position, 0, &stats) == -400);
-    assert(table.position_count == count);
+    assert(saved_position_count() == count);
     position.halfmove_clock = 13;
     assert(find_saved_move(&table, &position) == capture);
     assert(search_static_eval(&position, 0, &stats) == -400);
-    assert(table.position_count == count);
+    assert(saved_position_count() == count);
     position.halfmove_clock = 14;
     assert(find_saved_move(&table, &position) == NULL);
     assert(search_static_eval(&position, 0, &stats) == -400);
-    assert(table.position_count == count);
+    assert(saved_position_count() == count);
     search_at_horizon(position, 0, -401, -400, -400, &stats);
-    assert(table.position_count == count + 1);
+    assert(saved_position_count() == count + 1);
     position.halfmove_clock = 21;
     assert(search_static_eval(&position, 0, &stats) == -400);
-    assert(table.position_count == count + 1);
+    assert(saved_position_count() == count + 1);
     position.halfmove_clock = 22;
     assert(find_table_entry(&table, &position) == NULL);
+}
+
+static void test_table_groups(void)
+{
+    /* The reference's 1 MiB table puts these keys on opposite sides of
+       the first group boundary. The low half supplies the deciding carry. */
+    assert(TABLE_GROUPS == 7943);
+    assert(table_group_index(0) == 0);
+    assert(table_group_index(UINT64_C(0x8403391424bde)) == 0);
+    assert(table_group_index(UINT64_C(0x8403391424bdf)) == 1);
+    assert(table_group_index(UINT64_MAX) == 7942);
+
+    struct Position start;
+    set_start_position(&start);
+    int clocks[] = { 0, 13, 14, 21, 22 };
+    int groups[] = { 4454, 4454, 4826, 4826, 7069 };
+    for (int i = 0; i < 5; i++) {
+        start.halfmove_clock = clocks[i];
+        assert(table_group_index(search_table_key(&start)) == groups[i]);
+    }
 }
 
 static void test_transposition_entry(void)
 {
     struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
-    static struct SearchTable table;
+    clear_search_table(&table);
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct SearchResult result;
@@ -1243,18 +1272,29 @@ static void test_transposition_entry(void)
         expect_same_move(entry->move, capture);
     }
 
-    /* Fill the table with distinct clock groups. Reusing an occupied slot must
-       clear the old move and bound even when the new static score is zero. */
-    struct Position fresh;
-    set_start_position(&fresh);
-    for (int i = 0; i < POSITION_SLOTS; i++) {
-        fresh.halfmove_clock = 14 + 8 * i;
+    /* These three boards share group 6669 with the saved rook capture.
+       The first two fit beside it. The third must reuse an occupied slot. */
+    char *boards[] = {
+        "7k/5p2/1P6/8/8/8/2P5/KR4q1",
+        "7k/7p/7P/8/8/8/7P/KR4q1",
+        "7k/8/2P5/8/8/pP6/8/KR4q1"
+    };
+    struct Position start;
+    set_start_position(&start);
+    save_search_result(&table, &start, 27, 27, 1, 0, BOUND_EXACT, 0, NULL);
+    assert(table_group_index(search_table_key(&position)) == 6669);
+    for (int i = 0; i < 3; i++) {
+        struct Position fresh = position_from_fen(boards[i], "w", "-");
+        assert(table_group_index(search_table_key(&fresh)) == 6669);
+        assert(find_table_entry(&table, &fresh) == NULL);
+        assert(find_saved_move(&table, &position) != NULL);
         save_search_result(&table, &fresh, 0, 0, EVAL_ONLY_DEPTH, 0, BOUND_NONE, 0, NULL);
         entry = find_table_entry(&table, &fresh);
         assert(entry != NULL && entry->static_eval == 0);
         assert(entry->bound == BOUND_NONE && entry->move.from == -1);
     }
     assert(find_table_entry(&table, &position) == NULL);
+    assert(find_table_entry(&table, &start)->score == 27);
 
     /* The recycled slot belongs to a different board. Even the shallowest
        stand-pat result starts a new entry, with no move inherited. */
@@ -1268,7 +1308,7 @@ static void test_table_replacement(void)
 {
     struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
     struct Move capture = legal_move_named(position, "b1g1");
-    static struct SearchTable table;
+    clear_search_table(&table);
     struct SearchStats stats = { 0 };
     stats.table = &table;
 
@@ -1317,7 +1357,7 @@ static void test_scout_table_cutoff(void)
 {
     /* Equal rooks keep this scout within the depth-one razoring margin. */
     struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4r1", "w", "-");
-    static struct SearchTable table;
+    clear_search_table(&table);
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct SearchResult result;
@@ -1404,13 +1444,12 @@ static void test_checked_capture_cutoff(void)
         /* On b2 the rook can be taken, but it gives no check to Ka1. */
         { "7k/8/8/8/8/8/1r6/K7", "a1b2", SCOUT_NODE, 4, 0, BOUND_LOWER, 100, 650, must_search }
     };
-    static struct SearchTable table;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         struct Position position = position_from_fen(cases[i].board, "w", "-");
         struct Move move;
         if (cases[i].move != NULL)
             move = legal_move_named(position, cases[i].move);
-        table.position_count = table.next_position = 0;
+        clear_search_table(&table);
         save_search_result(&table, &position, 0, cases[i].saved_score, cases[i].saved_depth, 1,
                            cases[i].bound, 0, cases[i].move != NULL ? &move : NULL);
         struct SearchStats stats = { 0 };
@@ -1448,7 +1487,6 @@ static void test_table_move_history(void)
         { &quiet,   499, 1, 0,  0, 0,  0 },
         { &quiet,   500, 2, 0, 90, 6, -7 },
     };
-    static struct SearchTable table;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         clear_move_hints(&hints);
         struct ReplyHistory *after_black = &hints.continuation[BLACK_ROOK][6];
@@ -1458,7 +1496,7 @@ static void test_table_move_history(void)
         if (!cases[i].previous_capture)
             hints.noncapture_history[1] = &hints.quiet_history[BLACK][14][6];
         position.halfmove_clock = cases[i].clock;
-        table.position_count = table.next_position = 0;
+        clear_search_table(&table);
         save_search_result(&table, &position, 0, cases[i].score, 2, 2, BOUND_EXACT, 0, cases[i].move);
         struct SearchStats stats = { 0 };
         stats.table = &table;
@@ -1494,7 +1532,6 @@ static void test_razoring(void)
     /* White has only king moves and the material evaluation is -900. */
     struct Position quiet = position_from_fen("7k/5q2/8/8/8/8/8/K7", "w", "-");
     struct Move king_move = legal_move_named(quiet, "a1b1");
-    static struct SearchTable table;
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct SearchResult result;
@@ -1511,7 +1548,7 @@ static void test_razoring(void)
         { 1, -124, SCOUT_NODE, BOUND_UPPER, -901, 0 }
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        table.position_count = table.next_position = 0;
+        clear_search_table(&table);
         if (cases[i].bound != BOUND_NONE)
             save_search_result(&table, &quiet, -900, cases[i].saved_score,
                                0, 1, cases[i].bound, 0, NULL);
@@ -1527,7 +1564,7 @@ static void test_razoring(void)
     static struct CorrectionHistory corrections[2];
     update_corrections(&corrections[WHITE], correction_index(&quiet), 64);
     stats.corrections = corrections;
-    table.position_count = table.next_position = 0;
+    clear_search_table(&table);
     assert(negamax(&quiet, 1, 1, SCOUT_NODE, -123, -122,
                    -1, NULL, NULL, NULL, &stats, &result));
     assert(stats.static_eval_at_ply[1] == -883 && find_table_entry(&table, &quiet)->depth == 1);
@@ -1567,7 +1604,6 @@ static void test_reverse_futility(void)
        the full depth-one margin is 180. A preceding pass isolates this
        rule because search cannot try two passes in succession. */
     struct Position position = position_from_fen("7k/8/8/8/8/8/8/K2Q4", "w", "-");
-    static struct SearchTable table;
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct SearchResult result;
@@ -1587,7 +1623,7 @@ static void test_reverse_futility(void)
         { 720, 900, -900,    0, SCOUT_NODE, 1, 0 }
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        table.position_count = table.next_position = 0;
+        clear_search_table(&table);
         entry_for_position(&table, &position)->pv = cases[i].saved_pv;
         stats.static_eval_at_ply[0] = cases[i].own_previous;
         stats.static_eval_at_ply[1] = cases[i].opponent_previous;
@@ -1605,7 +1641,7 @@ static void test_reverse_futility(void)
 
     /* A scout that finishes below beta inherits its parent's PV mark.
        A later quiescence visit keeps that mark in the table. */
-    table.position_count = table.next_position = 0;
+    clear_search_table(&table);
     stats.pv_at_ply[1] = 1;
     assert(negamax(&position, 1, 2, SCOUT_NODE, 950, 951,
                    -1, &step, NULL, NULL, &stats, &result));
@@ -1672,7 +1708,7 @@ static void test_null_move_pruning(void)
 
     /* A horizon miss after a pass takes its score from the parent.
        A hit reads the evaluation saved for the child. */
-    static struct SearchTable table;
+    clear_search_table(&table);
     stats.table = &table;
     entry_for_position(&table, &position)->static_eval = 880;
     assert(negamax(&position, 2, 2, SCOUT_NODE, 699, 700, last_square, &step,
@@ -1733,7 +1769,7 @@ static void test_table_mate_distance(void)
        reach it at ply two, and six when we reach it at ply five. */
     struct Position position = position_from_fen("7k/8/5KQ1/8/8/8/8/8", "w", "-");
     struct Move mate = legal_move_named(position, "g6g7");
-    static struct SearchTable table;
+    clear_search_table(&table);
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct SearchResult result;
@@ -1764,7 +1800,7 @@ static void test_table_mate_distance(void)
 static void test_table_on_checkmated_board(void)
 {
     struct Position mate = position_from_fen("k7/1Q6/2K5/8/8/8/8/8", "b", "-");
-    struct SearchTable table = { 0 };
+    clear_search_table(&table);
     struct SearchStats stats = { 0 };
     struct SearchResult result;
     stats.table = &table;
@@ -1773,10 +1809,10 @@ static void test_table_on_checkmated_board(void)
        possible score closes before reporting mate. Neither writes a bound. */
     assert(negamax(&mate, 0, 5, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                    -1, NULL, NULL, NULL, &stats, &result));
-    assert(result.score == -31995 && table.position_count == 0);
+    assert(result.score == -31995 && saved_position_count() == 0);
     assert(negamax(&mate, 3, 5, SCOUT_NODE, 31994, 31995,
                    -1, NULL, NULL, NULL, &stats, &result));
-    assert(result.score == 31994 && table.position_count == 0);
+    assert(result.score == 31994 && saved_position_count() == 0);
 
     assert(negamax(&mate, 3, 5, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                    -1, NULL, NULL, NULL, &stats, &result));
@@ -1812,7 +1848,7 @@ static void test_table_move_ordering(void)
     /* Both pawn captures leave equal material. A scout with beta zero
        stops after the first one, so its PV reveals the order directly. */
     struct Position position = position_from_fen("7k/8/8/2p1p3/3P4/8/8/K7", "w", "-");
-    static struct SearchTable table;
+    clear_search_table(&table);
     struct SearchStats stats = { 0 };
     struct SearchResult result;
     struct Move left = legal_move_named(position, "d4c5");
@@ -1879,7 +1915,6 @@ static void test_depth_after_alpha_improves(void)
     struct Position position = position_from_fen("8/7p/8/8/8/8/2k5/K7", "w", "-");
     struct Position child = position;
     assert(play_uci_move(&child, "a1a2"));
-    static struct SearchTable table;
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct SearchResult result;
@@ -1896,7 +1931,7 @@ static void test_depth_after_alpha_improves(void)
         { 2, -12535, -12534,     0, 1 }
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        table.position_count = table.next_position = 0;
+        clear_search_table(&table);
         entry_for_position(&table, &child)->static_eval = -cases[i].score;
         stats.nodes = 0;
         assert(negamax(&position, cases[i].depth, 0, PV_NODE, cases[i].alpha, cases[i].beta,
@@ -1909,7 +1944,7 @@ static void test_depth_after_alpha_improves(void)
        -1000. Qb1 improves again. The two reductions leave depth one. */
     position = position_from_fen("7k/8/4p3/3r4/8/8/8/K2Q4", "w", "-");
     struct Move first = legal_move_named(position, "d1d5");
-    table.position_count = table.next_position = 0;
+    clear_search_table(&table);
     stats.nodes = 0;
     clear_move_hints(&hints);
     assert(negamax(&position, 3, 0, PV_NODE, -1000, 1000,
@@ -1926,7 +1961,7 @@ static void test_pv_depth_reduction(void)
     struct Position position;
     set_start_position(&position);
     assert(play_uci_move(&position, "e2e4"));
-    static struct SearchTable table;
+    clear_search_table(&table);
     struct SearchStats stats = { 0 };
     stats.table = &table;
     struct SearchResult result;
@@ -1947,7 +1982,7 @@ static void test_pv_depth_reduction(void)
     assert(stats.nodes > 0 && result.pv_length == 1);
 
     /* A scout also searches a reply, even with an empty move table. */
-    table.position_count = table.next_position = 0;
+    clear_search_table(&table);
     stats.nodes = 0;
     assert(negamax(&position, 1, 1, SCOUT_NODE, -1, 0,
                    -1, NULL, NULL, NULL, &stats, &result));
@@ -2618,7 +2653,7 @@ static void test_quiescence_exchange_threshold(void)
 
     /* At the loss threshold, even a bad exchange might save the game.
        A table bound one point higher enables the filter. */
-    static struct SearchTable table;
+    clear_search_table(&table);
     stats.table = &table;
     for (int score = TABLEBASE_LOSS; score <= TABLEBASE_LOSS + 1; score++) {
         save_search_result(&table, &position, 500, score, 0, 0, BOUND_UPPER, 0, NULL);
@@ -3233,7 +3268,7 @@ static void test_killer_lifetime(void)
     struct Position d4;
     set_start_position(&d4);
     assert(play_uci_move(&d4, "d2d4"));
-    static struct SearchTable table;
+    clear_search_table(&table);
     stats.table = &table;
     save_search_result(&table, &d4, 0, 0, 1, 1, BOUND_EXACT, 0, NULL);
     remember_killer(&hints, 1, g6);
@@ -3310,7 +3345,6 @@ static void test_history_from_evaluation(void)
         { "7k/P7/8/8/8/8/8/K7", "-", "a7a8n", 2, 25 },
         { "7k/8/8/8/8/8/8/R3K3", "-", "e1c1", 2, 25 }
     };
-    static struct SearchTable table;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         struct Position parent = position_from_fen(cases[i].board, "w", cases[i].ep);
         if (strcmp(cases[i].move, "e1c1") == 0)
@@ -3319,7 +3353,7 @@ static void test_history_from_evaluation(void)
         struct Position child = parent;
         assert(apply_move(&child, move));
         clear_move_hints(&hints);
-        table.position_count = table.next_position = 0;
+        clear_search_table(&table);
         entry_for_position(&table, &parent)->static_eval = 79;
         entry_for_position(&table, &child)->static_eval = -182;
         struct SearchStats stats = { 0 };
@@ -3402,7 +3436,6 @@ static void test_refuted_previous_move(void)
         { "7k/6P1/8/8/8/8/8/K7", 0, 0, 20, 20 }, /* ...Kxg7 took a pawn. */
         { "7k/8/8/8/8/8/p7/K7", 0, 0, 19, 20 }  /* White's reply is Kxa2. */
     };
-    static struct SearchTable table;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         struct Position parent = position_from_fen(cases[i].board, "b", "-");
         struct Move kg7 = legal_move_named(parent, "h8g7");
@@ -3415,7 +3448,7 @@ static void test_refuted_previous_move(void)
             remember_killer(&hints, 1, kg7);
         if (cases[i].kg7_killer_slot == 2)
             remember_killer(&hints, 1, legal_move_named(parent, "h8h7"));
-        table.position_count = table.next_position = 0;
+        clear_search_table(&table);
         if (cases[i].table_hit)
             entry_for_position(&table, &parent)->static_eval = 0;
         struct SearchStats stats = { 0 };
@@ -3900,6 +3933,7 @@ int main(void)
     test_stand_pat_score();
     test_first_stand_pat_cutoff();
     test_saved_static_eval();
+    test_table_groups();
     test_transposition_entry();
     test_table_replacement();
     test_scout_table_cutoff();
