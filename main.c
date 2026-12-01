@@ -88,6 +88,7 @@ enum ScoreBound { BOUND_NONE, BOUND_UPPER, BOUND_LOWER, BOUND_EXACT };
 enum { NO_STATIC_EVAL = MATE_SCORE + 2, EVAL_ONLY_DEPTH = -6 };
 
 struct TranspositionEntry {
+    int occupied;
     uint16_t key_tag;        /* Low 16 bits of the search key. */
     int generation;          /* Search that last saved or found this entry. */
     struct Move move;        /* from == -1 until a move raises alpha. */
@@ -100,11 +101,17 @@ struct TranspositionEntry {
 
 struct TableGroup {
     struct TranspositionEntry entries[ENTRIES_PER_GROUP];
-    int used;
 };
 
 struct SearchTable {
     struct TableGroup groups[TABLE_GROUPS];
+    int generation;
+};
+
+struct TableProbe {
+    struct TranspositionEntry *slot;  /* Where this visit will write. */
+    struct TranspositionEntry saved;  /* Copy of the hit, empty on a miss. */
+    uint16_t key_tag;
     int generation;
 };
 
@@ -2032,27 +2039,6 @@ static int table_group_index(uint64_t key)
     return (int)(high_product >> 32);
 }
 
-static struct TranspositionEntry *find_in_group(struct TableGroup *group, uint16_t tag,
-                                                int generation)
-{
-    for (int i = 0; i < group->used; i++) {
-        if (group->entries[i].key_tag == tag) {
-            group->entries[i].generation = generation;
-            return &group->entries[i];
-        }
-    }
-    return NULL;
-}
-
-static struct TranspositionEntry *find_table_entry(struct SearchTable *table,
-                                                   const struct Position *position)
-{
-    if (table == NULL)
-        return NULL;
-    uint64_t key = search_table_key(position);
-    return find_in_group(&table->groups[table_group_index(key)], (uint16_t)key, table->generation);
-}
-
 static int replacement_value(const struct TranspositionEntry *entry, int generation)
 {
     /* One search older costs eight plies. Adding 32 before the remainder
@@ -2061,45 +2047,38 @@ static int replacement_value(const struct TranspositionEntry *entry, int generat
     return entry->depth - 8 * age;
 }
 
-static struct TranspositionEntry *entry_for_position(struct SearchTable *table,
-                                                     const struct Position *position)
+static struct TableProbe probe_search_table(struct SearchTable *table, const struct Position *position)
 {
+    struct TableProbe probe = { 0 };
+    if (table == NULL)
+        return probe;
     uint64_t key = search_table_key(position);
     struct TableGroup *group = &table->groups[table_group_index(key)];
-    uint16_t tag = (uint16_t)key;
-    struct TranspositionEntry *entry = find_in_group(group, tag, table->generation);
-    if (entry != NULL)
-        return entry;
-
-    if (group->used < ENTRIES_PER_GROUP) {
-        entry = &group->entries[group->used];
-        group->used++;
-    } else {
-        entry = &group->entries[0];
-        for (int i = 1; i < ENTRIES_PER_GROUP; i++) {
-            struct TranspositionEntry *candidate = &group->entries[i];
-            if (replacement_value(candidate, table->generation)
-                < replacement_value(entry, table->generation))
-                entry = candidate;
+    probe.key_tag = (uint16_t)key;
+    probe.generation = table->generation;
+    for (int i = 0; i < ENTRIES_PER_GROUP; i++) {
+        struct TranspositionEntry *entry = &group->entries[i];
+        if (!entry->occupied) {
+            probe.slot = entry;
+            return probe;
+        }
+        if (entry->key_tag == probe.key_tag) {
+            entry->generation = table->generation;
+            probe.saved = *entry;
+            probe.slot = entry;
+            return probe;
         }
     }
-    entry->key_tag = tag;
-    entry->generation = table->generation;
-    entry->move.from = -1;
-    entry->static_eval = NO_STATIC_EVAL;
-    entry->pv = 0;
-    entry->score = 0;
-    entry->depth = EVAL_ONLY_DEPTH;
-    entry->bound = BOUND_NONE;
-    return entry;
-}
-
-static struct Move *find_saved_move(struct SearchTable *table, const struct Position *position)
-{
-    struct TranspositionEntry *entry = find_table_entry(table, position);
-    if (entry == NULL || entry->move.from == -1)
-        return NULL;
-    return &entry->move;
+    /* All three slots belong to other positions. Remember which one to
+       replace, leaving its contents available until this visit saves. */
+    probe.slot = &group->entries[0];
+    for (int i = 1; i < ENTRIES_PER_GROUP; i++) {
+        struct TranspositionEntry *entry = &group->entries[i];
+        if (replacement_value(entry, table->generation)
+            < replacement_value(probe.slot, table->generation))
+            probe.slot = entry;
+    }
+    return probe;
 }
 
 /* Search counts the distance to mate from the root. The table counts from
@@ -2219,22 +2198,29 @@ static void learn_from_table_move(const struct Position *position, struct Move m
     }
 }
 
-static void save_search_result(struct SearchTable *table, const struct Position *position,
+static void save_search_result(const struct TableProbe *probe,
                                int static_eval, int score, int depth, int ply, enum ScoreBound bound,
                                int pv, const struct Move *best_move)
 {
-    /* Children may have reused the parent's slot. Look it up again on return. */
-    struct TranspositionEntry *entry = entry_for_position(table, position);
+    /* A child may have written here. Use the current occupant when deciding
+       whether to keep its move or its deeper score. */
+    struct TranspositionEntry *entry = probe->slot;
+    int same_key = entry->occupied && entry->key_tag == probe->key_tag;
     /* The next visit can try this move first even if it keeps the old score. */
     if (best_move != NULL)
         entry->move = *best_move;
+    else if (!same_key)
+        entry->move = empty_move;
 
     /* A bound can replace a search up to three plies deeper. A result
        marked as a principal variation gets two more plies of credit. */
     int depth_credit = pv ? 2 : 0;
-    if (bound != BOUND_EXACT && depth + depth_credit <= entry->depth - 4)
+    if (same_key && bound != BOUND_EXACT && depth + depth_credit <= entry->depth - 4)
         return;
 
+    entry->occupied = 1;
+    entry->key_tag = probe->key_tag;
+    entry->generation = probe->generation;
     entry->static_eval = static_eval;
     entry->score = score_to_table(score, ply);
     entry->depth = depth;
@@ -2309,17 +2295,18 @@ static void update_corrections(struct CorrectionHistory *history, struct Correct
 }
 
 static int search_static_eval(const struct Position *position, int optimism,
-                              struct SearchStats *stats)
+                              const struct TranspositionEntry *entry, unsigned long long nodes)
 {
-    const struct TranspositionEntry *entry = find_table_entry(stats->table, position);
     if (entry != NULL && entry->static_eval != NO_STATIC_EVAL) {
 #ifdef TRACE_SEARCH_MOVES
         char name[6] = "none";
         if (entry->move.from != -1)
             move_to_string(entry->move, name);
         fprintf(stderr, "cached-static %d optimism %d nodes %llu\n",
-                entry->static_eval, optimism, stats->nodes);
-        fprintf(stderr, "cached-move %s nodes %llu\n", name, stats->nodes);
+                entry->static_eval, optimism, nodes);
+        fprintf(stderr, "cached-move %s nodes %llu\n", name, nodes);
+#else
+        (void)nodes;
 #endif
         return entry->static_eval;
     }
@@ -2642,7 +2629,8 @@ static int generate_quiescence_moves(const struct Position *position, struct Mov
    Reuse its move buffer to order candidates before testing king safety. */
 static int quiescence(const struct Position *position, struct Move moves[], int count,
                       int depth, int ply, int node_type, int alpha, int beta, int in_check,
-                      int uncorrected_eval, int previous_to, const struct Move *preferred,
+                      const struct TableProbe *probe, int uncorrected_eval, int previous_to,
+                      const struct Move *preferred,
                       struct PositionHistory *history, struct MoveHints *hints,
                       struct SearchStats *stats, struct SearchResult *result)
 {
@@ -2652,7 +2640,7 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
         result->score = -MATE_SCORE + ply;
         return 1;
     }
-    const struct TranspositionEntry *entry = find_table_entry(stats->table, position);
+    const struct TranspositionEntry *entry = probe->saved.occupied ? &probe->saved : NULL;
     int saved_pv = entry != NULL && entry->pv;
     result->score = -INFINITE_SCORE;
     if (!in_check) {
@@ -2667,7 +2655,7 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
             /* A first visit records what standing pat proved. On a hit
                the earlier search keeps its entry. */
             if (entry == NULL && stats->table != NULL)
-                save_search_result(stats->table, position, uncorrected_eval, result->score,
+                save_search_result(probe, uncorrected_eval, result->score,
                                    EVAL_ONLY_DEPTH, ply, BOUND_LOWER, 0, NULL);
             return 1;
         }
@@ -2769,7 +2757,7 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
         /* Like the reference, quiescence records a lower bound at beta
            and an upper bound after exhausting its tactical moves. */
         enum ScoreBound bound = result->score >= beta ? BOUND_LOWER : BOUND_UPPER;
-        save_search_result(stats->table, position, uncorrected_eval,
+        save_search_result(probe, uncorrected_eval,
                            result->score, quiescence_table_depth(in_check, depth), ply, bound, saved_pv, best_move);
     }
     return 1;
@@ -2859,7 +2847,8 @@ static int search_window(const struct Position *position, int depth, int ply, in
         return 1;
     }
 
-    const struct TranspositionEntry *entry = find_table_entry(stats->table, position);
+    struct TableProbe probe = probe_search_table(stats->table, position);
+    const struct TranspositionEntry *entry = probe.saved.occupied ? &probe.saved : NULL;
     int main_search = depth > 0;
     stats->in_check_at_ply[ply] = in_check;
     if (main_search) {
@@ -2895,17 +2884,11 @@ static int search_window(const struct Position *position, int depth, int ply, in
 
     /* The root driver chooses its own first move. Below the root a
        matching table move can guide ordering at any saved depth. */
-    struct Move preferred_from_table;
     if (preferred != NULL && move_index(moves, count, preferred) < 0)
         preferred = NULL;
-    if (ply > 0 && preferred == NULL && stats->table != NULL) {
-        const struct Move *saved = find_saved_move(stats->table, position);
-        if (move_index(moves, count, saved) >= 0) {
-            /* A search after a pass may replace the original table slot. */
-            preferred_from_table = *saved;
-            preferred = &preferred_from_table;
-        }
-    }
+    if (ply > 0 && preferred == NULL && entry != NULL && entry->move.from >= 0
+        && move_index(moves, count, &entry->move) >= 0)
+        preferred = &entry->move;
     /* At the root we already have a candidate. Below it, an unchecked PV
        node without a preferred move searches one ply less. At depth one
        this enters quiescence on the same board without counting a move. */
@@ -2946,7 +2929,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
         if (!main_search && previous_to == NULL_MOVE_TO && ply > 0 && entry == NULL)
             uncorrected_eval = -stats->static_eval_at_ply[ply - 1];
         else
-            uncorrected_eval = search_static_eval(position, optimism, stats);
+            uncorrected_eval = search_static_eval(position, optimism, entry, stats->nodes);
         static_eval = uncorrected_eval;
         if (stats->corrections != NULL) {
             history_row = &stats->corrections[position->side_to_move];
@@ -2955,7 +2938,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
         /* On a main-search miss, the reference saves the raw evaluation
            together with its PV flag before any early return. */
         if (main_search && entry == NULL && stats->table != NULL)
-            save_search_result(stats->table, position, uncorrected_eval, 0,
+            save_search_result(&probe, uncorrected_eval, 0,
                                EVAL_ONLY_DEPTH, ply, BOUND_NONE, stats->pv_at_ply[ply], NULL);
         if (main_search && ply > 0 && previous_to >= 0 && hints != NULL
             && !stats->in_check_at_ply[ply - 1] && hints->noncapture_history[ply - 1] != NULL)
@@ -3009,8 +2992,12 @@ static int search_window(const struct Position *position, int depth, int ply, in
     }
     stats->static_eval_at_ply[ply] = static_eval;
     if (depth <= 0) {
+        /* A main search reduced to the horizon starts a new quiescence
+           visit. Its probe can see the evaluation the main search saved. */
+        if (main_search)
+            probe = probe_search_table(stats->table, position);
         int success = quiescence(position, moves, count, depth, ply, node_type, alpha, beta, in_check,
-                                 uncorrected_eval, previous_to, preferred, history, hints, stats, result);
+                                 &probe, uncorrected_eval, previous_to, preferred, history, hints, stats, result);
         free(moves);
         return success;
     }
@@ -3283,7 +3270,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
             bound = BOUND_LOWER;
         else if (node_type == PV_NODE && best_move != NULL)
             bound = BOUND_EXACT;
-        save_search_result(stats->table, position, uncorrected_eval,
+        save_search_result(&probe, uncorrected_eval,
                            result->score, depth, ply, bound, stats->pv_at_ply[ply], best_move);
     }
     /* A cutoff or a completed improvement supplies a best move. An upper

@@ -5427,6 +5427,42 @@ and the engine finds **Qg1** in 34 nodes. The reference also chooses
 send `ucinewgame` and repeat `go depth 1` on the same board. The
 empty-table search chooses **Qd4** in 62 nodes.
 
+## Lesson 123 — Where does a parent save after its child returns?
+
+Set up `position fen 4k3/8/8/8/8/8/8/Q2qK3 w - - 0 1`. Black's
+queen on d1 checks the white king on e1. White can answer **Qxd1**
+from a1. The board before the capture and the board after it have
+different keys, but both use group **5501** in the 1 MiB reference table.
+
+Here is what happens on the first visit in the reference's depth-one
+search. Slot numbers start at zero.
+
+| Step | Board | What happens in slot 16503 |
+| --- | --- | --- |
+| 1 | White in check | White finds the first slot empty and remembers its address. |
+| 2 | Black after Qxd1 | Black also finds that slot empty. |
+| 3 | Black finishes | Black writes its result with tag `1649`. |
+| 4 | White finishes | White writes its result at the remembered address with tag `5f90`. |
+
+At step 1, choosing a slot leaves it available to the child. At step 4,
+a fresh lookup for White would choose the empty slot next door. That
+would leave Black's result available on the next visit. Remembering the
+original slot reproduces which result survives.
+
+In C, `probe_search_table` gives each visit a `TableProbe`. Its `saved`
+field holds a copy of the entry found on a hit, so a child can overwrite
+the table while the parent still has its original move, score and depth.
+Its `slot` field points to the place where the parent will write.
+`save_search_result` checks the tag and depth **currently in that slot**.
+A different tag discards the displaced board's move. With a matching
+tag, a deeper bound saved during recursion can survive the parent's
+shallower result.
+
+The C test plays Qxd1 through both the main search and quiescence and
+checks which board occupies the slot afterward. The Lesson 122 and 123
+engines both report four nodes at depth one on this board. Inspecting the slot
+exposes a difference the final UCI report alone cannot show.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
