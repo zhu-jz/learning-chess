@@ -5779,6 +5779,50 @@ single-worker search. All **72 of 72** results match.
 .\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --max-depth 6 --strict
 ```
 
+## Lesson 131 — What if the saved move were unavailable?
+
+Black has just one legal reply in this position. The rook on h1 checks
+the king on h8, and the white king covers g7. Black must play **Kg8**.
+
+```text
+position fen 7k/2p5/5K2/8/8/8/8/7R b - - 0 1
+moves
+```
+
+Suppose the search table recommends **Kg8**. A singular extension asks
+whether that move deserves extra depth because every alternative falls
+short. This lesson builds the smaller search needed to answer that
+question. At the current ply, skip one specified legal move and search
+the others against a one-point window.
+
+In the focused test the window is [40, 41]. With **Kg8** excluded, the
+move loop finds no alternative. Both the reference and the C engine
+return **40** and count **zero child nodes**. Here 40 is the lower edge
+of the window. It tells the caller that no alternative reached 41.
+Clear the exclusion and the ordinary search plays **Kg8**, counting
+one node. The board has been the same throughout.
+
+The move picker still orders moves normally. The search skips the
+excluded move before assigning a move number, so the first alternative
+gets move number one. ProbCut also skips it when looking for a capture,
+and the restricted search disables null-move pruning. Descendants reached
+by playing an alternative search normally.
+
+The transposition table must distinguish the two questions. For this
+visit, the engine combines the ordinary position key with a key made
+from the excluded move. The reference's move number includes the kind of
+promotion, so excluding **a8=Q** leaves **a8=R** available. In the
+material test, the ordinary table entry holds 900 for the queen. The
+restricted scout with window [399, 400] finds the rook promotion worth
+500. The ordinary entry still holds 900 afterward. The restricted visit
+skips the usual table-bound cutoff and final table save, while its
+children can read and write their ordinary entries.
+
+The focused search tests call this building block directly. Choosing
+when to run it and whether its result earns an extra ply is the next
+step. The standard single-worker UCI suite still matches all **72 of 72**
+searches through depth six.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

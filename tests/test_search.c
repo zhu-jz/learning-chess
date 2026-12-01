@@ -20,13 +20,13 @@ static struct SearchTable table;
 static void seed_table_entry(const struct Position *position, int static_eval, int score,
                              int depth, int ply, enum ScoreBound bound, int pv, const struct Move *move)
 {
-    struct TableProbe probe = probe_search_table(&table, position);
+    struct TableProbe probe = probe_search_table(&table, position, NULL);
     save_search_result(&probe, static_eval, score, depth, ply, bound, pv, move);
 }
 
 static struct TranspositionEntry *find_table_entry(struct SearchTable *table, const struct Position *position)
 {
-    struct TableProbe probe = probe_search_table(table, position);
+    struct TableProbe probe = probe_search_table(table, position, NULL);
     return probe.saved.occupied ? probe.slot : NULL;
 }
 
@@ -1415,10 +1415,10 @@ static void test_table_group_replacement(void)
     /* A miss selects the depth-one entry without evicting it. A deeper
        search then updates that occupant. The waiting writer still uses
        the slot it chose, and the capture belongs to the displaced board. */
-    struct TableProbe waiting = probe_search_table(&table, &three);
+    struct TableProbe waiting = probe_search_table(&table, &three, NULL);
     assert(!waiting.saved.occupied && waiting.slot == find_table_entry(&table, &position));
     seed_table_entry(&position, 0, 510, 12, 0, BOUND_EXACT, 0, &capture);
-    assert(probe_search_table(&table, &three).slot == find_table_entry(&table, &four));
+    assert(probe_search_table(&table, &three, NULL).slot == find_table_entry(&table, &four));
     save_search_result(&waiting, 0, 130, 1, 0, BOUND_UPPER, 0, NULL);
     assert(find_table_entry(&table, &position) == NULL);
     assert(find_table_entry(&table, &three)->score == 130);
@@ -1456,7 +1456,7 @@ static void test_parent_saves_to_its_original_slot(void)
        respect the new depth, even while updating the move. */
     clear_search_table(&table);
     seed_table_entry(&parent, NO_STATIC_EVAL, 10, 1, 0, BOUND_UPPER, 0, NULL);
-    struct TableProbe first = probe_search_table(&table, &parent);
+    struct TableProbe first = probe_search_table(&table, &parent, NULL);
     seed_table_entry(&parent, NO_STATIC_EVAL, 60, 6, 0, BOUND_LOWER, 0, NULL);
     save_search_result(&first, NO_STATIC_EVAL, 20, 2, 0, BOUND_LOWER, 0, &capture);
     assert(first.saved.depth == 1 && first.saved.score == 10 && first.saved.move.from == -1);
@@ -2518,6 +2518,106 @@ static void test_probcut_verification(void)
     stats.nodes = ULLONG_MAX - 1;
     assert(!search_probcut(&position, 5, 1, CUT_NODE, 700, &capture, &history, NULL, &stats, &winner, &score));
     assert(history.count == 1 && stats.nodes == ULLONG_MAX);
+}
+
+static void test_excluded_move_keys(void)
+{
+    struct Position position = position_from_fen("4k3/P7/8/3pP3/8/8/8/R3K2R", "w", "d6");
+    position.castling[WHITE_QUEENSIDE] = 1;
+    position.castling[WHITE_KINGSIDE] = 1;
+    /* Keys from the reference for the same six legal moves. */
+    struct { char *move; uint64_t key; } cases[] = {
+        { "h1h2",  UINT64_C(0xd03e196c79c883b2) },
+        { "a7a8n", UINT64_C(0xba70582419dcaf27) },
+        { "a7a8q", UINT64_C(0x1838d68021b51f27) },
+        { "e5d6",  UINT64_C(0xc575bd16d592f2de) },
+        { "e1c1",  UINT64_C(0xdd1ba23bac486e4f) },
+        { "e1g1",  UINT64_C(0x47594f78c45ee88a) }
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+        assert(excluded_move_key(legal_move_named(position, cases[i].move)) == cases[i].key);
+}
+
+static void test_excluded_move_search(void)
+{
+    /* The first board has one check evasion. The second has one king
+       move out of check. Removing the only move gives the same answer. */
+    struct {
+        char *board, *side, *move;
+    } forced[] = {
+        { "7k/2p5/5K2/8/8/8/8/7R", "b", "h8g8" },
+        { "8/7p/8/8/8/8/2k5/K7", "w", "a1a2" }
+    };
+    for (size_t i = 0; i < sizeof(forced) / sizeof(forced[0]); i++) {
+        struct Position position = position_from_fen(forced[i].board, forced[i].side, "-");
+        struct Move only = legal_move_named(position, forced[i].move);
+        struct SearchStats stats = { 0 };
+        struct SearchResult result;
+        clear_search_table(&table);
+        stats.table = &table;
+        stats.excluded_at_ply[1] = &only;
+        assert(negamax(&position, 1, 1, SCOUT_NODE, 40, 41, -1, NULL, NULL, NULL, &stats, &result));
+        assert(result.score == 40 && result.pv_length == 0 && stats.nodes == 0);
+        assert(saved_position_count() == 0);
+        stats.excluded_at_ply[1] = NULL;
+        assert(negamax(&position, 1, 1, SCOUT_NODE, 40, 41, -1, NULL, NULL, NULL, &stats, &result));
+        expect_same_move(result.pv[0], only);
+        assert(stats.nodes == 1);
+    }
+
+    /* These two promotions have the same squares but different identities.
+       Seed the ordinary result and an upper bound under the restricted key.
+       The restricted search must try a real alternative to the saved queen. */
+    struct Position position = position_from_fen("7k/P7/8/8/8/8/8/K7", "w", "-");
+    struct Move queen = legal_move_named(position, "a7a8q");
+    struct Move rook = legal_move_named(position, "a7a8r");
+    clear_search_table(&table);
+    seed_table_entry(&position, 100, 900, 6, 1, BOUND_EXACT, 0, &queen);
+    struct TableProbe restricted = probe_search_table(&table, &position, &queen);
+    assert(!restricted.saved.occupied);
+    save_search_result(&restricted, 100, 100, 5, 1, BOUND_UPPER, 0, &queen);
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    stats.table = &table;
+    stats.excluded_at_ply[1] = &queen;
+    assert(negamax(&position, 1, 1, SCOUT_NODE, 399, 400, -1, NULL, NULL, NULL, &stats, &result));
+    expect_same_move(result.pv[0], rook);
+    assert(result.score == 500 && stats.nodes > 0);
+    assert(find_table_entry(&table, &position)->score == 900);
+    assert(restricted.slot->bound == BOUND_UPPER && restricted.slot->score == 100);
+    struct Position child = position;
+    assert(apply_move(&child, rook));
+    assert(find_table_entry(&table, &child) != NULL);
+    stats.excluded_at_ply[1] = NULL;
+
+    /* The ordinary depth-two scout can cut off by passing with a queen
+       ahead. Excluding Kb2 makes it demonstrate the cutoff with a move. */
+    position = position_from_fen("7k/8/8/8/8/8/8/K2Q4", "w", "-");
+    struct Move step = legal_move_named(position, "a1b2");
+    stats.table = NULL;
+    stats.excluded_at_ply[2] = &step;
+    stats.static_eval_at_ply[0] = 900;
+    stats.static_eval_at_ply[1] = -900;
+    stats.nodes = 0;
+    assert(negamax(&position, 2, 2, SCOUT_NODE, 744, 745, 63, NULL, NULL, NULL, &stats, &result));
+    assert(result.score >= 745 && result.pv_length > 0 && stats.nodes > 0);
+    assert(!same_move(result.pv[0], step));
+    stats.excluded_at_ply[2] = NULL;
+
+    /* ProbCut can see Rxg1 as a saved move or as a generated capture.
+       Neither route may try it when it is the excluded move. */
+    position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
+    struct Move capture = legal_move_named(position, "b1g1");
+    stats.excluded_at_ply[1] = &capture;
+    stats.static_eval_at_ply[1] = -400;
+    stats.nodes = 0;
+    for (int saved = 0; saved <= 1; saved++) {
+        struct Move winner;
+        int score;
+        assert(search_probcut(&position, 4, 1, CUT_NODE, 500, saved ? &capture : NULL,
+                              NULL, NULL, &stats, &winner, &score));
+        assert(winner.from == -1 && stats.nodes == 0);
+    }
 }
 
 static void test_promotion_stages(void)
@@ -4292,6 +4392,8 @@ int main(void)
     test_capture_ordering();
     test_probcut_capture_history();
     test_probcut_verification();
+    test_excluded_move_keys();
+    test_excluded_move_search();
     test_promotion_stages();
     test_deferred_captures();
     test_main_capture_stages();
