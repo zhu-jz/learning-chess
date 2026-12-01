@@ -82,12 +82,14 @@ enum {
     ENTRIES_PER_GROUP = 3,
     TABLE_GROUPS = (1024 * 1024 - 56) / (ENTRIES_PER_GROUP * 44)
 };
+enum { TABLE_GENERATIONS = 32 };
 enum ScoreBound { BOUND_NONE, BOUND_UPPER, BOUND_LOWER, BOUND_EXACT };
 
 enum { NO_STATIC_EVAL = MATE_SCORE + 2, EVAL_ONLY_DEPTH = -6 };
 
 struct TranspositionEntry {
     uint16_t key_tag;        /* Low 16 bits of the search key. */
+    int generation;          /* Search that last saved or found this entry. */
     struct Move move;        /* from == -1 until a move raises alpha. */
     int static_eval;         /* Before history correction, or NO_STATIC_EVAL. */
     int score;               /* Side-to-move score, with mate distance from this board. */
@@ -99,11 +101,11 @@ struct TranspositionEntry {
 struct TableGroup {
     struct TranspositionEntry entries[ENTRIES_PER_GROUP];
     int used;
-    int next_to_replace;
 };
 
 struct SearchTable {
     struct TableGroup groups[TABLE_GROUPS];
+    int generation;
 };
 
 struct CorrectionHistory {
@@ -2000,7 +2002,12 @@ enum { NULL_MOVE_TO = -2 };
 
 static void clear_search_table(struct SearchTable *table)
 {
-    memset(table, 0, sizeof(*table));
+    memset(table->groups, 0, sizeof(table->groups));
+}
+
+static void begin_table_search(struct SearchTable *table)
+{
+    table->generation = (table->generation + 1) % TABLE_GENERATIONS;
 }
 
 /* The reference uses the plain board key for clocks 0 through 13.
@@ -2025,11 +2032,14 @@ static int table_group_index(uint64_t key)
     return (int)(high_product >> 32);
 }
 
-static struct TranspositionEntry *find_in_group(struct TableGroup *group, uint16_t tag)
+static struct TranspositionEntry *find_in_group(struct TableGroup *group, uint16_t tag,
+                                                int generation)
 {
     for (int i = 0; i < group->used; i++) {
-        if (group->entries[i].key_tag == tag)
+        if (group->entries[i].key_tag == tag) {
+            group->entries[i].generation = generation;
             return &group->entries[i];
+        }
     }
     return NULL;
 }
@@ -2040,7 +2050,15 @@ static struct TranspositionEntry *find_table_entry(struct SearchTable *table,
     if (table == NULL)
         return NULL;
     uint64_t key = search_table_key(position);
-    return find_in_group(&table->groups[table_group_index(key)], (uint16_t)key);
+    return find_in_group(&table->groups[table_group_index(key)], (uint16_t)key, table->generation);
+}
+
+static int replacement_value(const struct TranspositionEntry *entry, int generation)
+{
+    /* One search older costs eight plies. Adding 32 before the remainder
+       also gives the right age when the generation wraps from 31 to 0. */
+    int age = (generation - entry->generation + TABLE_GENERATIONS) % TABLE_GENERATIONS;
+    return entry->depth - 8 * age;
 }
 
 static struct TranspositionEntry *entry_for_position(struct SearchTable *table,
@@ -2049,7 +2067,7 @@ static struct TranspositionEntry *entry_for_position(struct SearchTable *table,
     uint64_t key = search_table_key(position);
     struct TableGroup *group = &table->groups[table_group_index(key)];
     uint16_t tag = (uint16_t)key;
-    struct TranspositionEntry *entry = find_in_group(group, tag);
+    struct TranspositionEntry *entry = find_in_group(group, tag, table->generation);
     if (entry != NULL)
         return entry;
 
@@ -2057,11 +2075,16 @@ static struct TranspositionEntry *entry_for_position(struct SearchTable *table,
         entry = &group->entries[group->used];
         group->used++;
     } else {
-        /* For now, take turns replacing the three entries in a full group. */
-        entry = &group->entries[group->next_to_replace];
-        group->next_to_replace = (group->next_to_replace + 1) % ENTRIES_PER_GROUP;
+        entry = &group->entries[0];
+        for (int i = 1; i < ENTRIES_PER_GROUP; i++) {
+            struct TranspositionEntry *candidate = &group->entries[i];
+            if (replacement_value(candidate, table->generation)
+                < replacement_value(entry, table->generation))
+                entry = candidate;
+        }
     }
     entry->key_tag = tag;
+    entry->generation = table->generation;
     entry->move.from = -1;
     entry->static_eval = NO_STATIC_EVAL;
     entry->pv = 0;
@@ -3492,7 +3515,7 @@ static int search_iteration(const struct Position *position, int depth,
 }
 
 static void read_go_command(const struct Position *position, const struct PositionHistory *history,
-                            struct CorrectionHistory *corrections)
+                            struct CorrectionHistory *corrections, struct SearchTable *table)
 {
     char *limit = strtok(NULL, " \t\r");
     char *text = strtok(NULL, " \t\r");
@@ -3519,11 +3542,10 @@ static void read_go_command(const struct Position *position, const struct Positi
     prepare_repetition_history(&search_history);
     static struct MoveHints hints; /* One worker; keep its large tables off the call stack. */
     clear_move_hints(&hints);
-    /* Count all work for this go command, including the shallower searches. */
-    static struct SearchTable table;
-    clear_search_table(&table);
+    /* All depths and retries in this go command share one table generation. */
+    begin_table_search(table);
     struct SearchStats stats = { 0 };
-    stats.table = &table;
+    stats.table = table;
     stats.corrections = corrections;
     struct SearchResult result;
     for (int current_depth = 1; current_depth <= depth; current_depth++) {
@@ -3685,6 +3707,7 @@ static int read_command(char *line, int capacity)
 
 int main(void)
 {
+    static struct SearchTable table;
     static struct CorrectionHistory corrections[2];
     struct Position position;
     struct PositionHistory history;
@@ -3708,6 +3731,7 @@ int main(void)
         } else if (strcmp(command, "isready") == 0) {
             puts("readyok");
         } else if (strcmp(command, "ucinewgame") == 0) {
+            clear_search_table(&table);
             memset(corrections, 0, sizeof(corrections));
         } else if (strcmp(command, "position") == 0) {
             read_position_command(&position, &history);
@@ -3733,7 +3757,7 @@ int main(void)
         } else if (strcmp(command, "see_test") == 0) {
             read_see_test_command(&position);
         } else if (strcmp(command, "go") == 0) {
-            read_go_command(&position, &history, corrections);
+            read_go_command(&position, &history, corrections, &table);
         } else if (strcmp(command, "quit") == 0) {
             break;
         }

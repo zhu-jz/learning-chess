@@ -1353,12 +1353,15 @@ class UciTests(unittest.TestCase):
         self.send("quit\n")
         self.expect_exit()
 
-    def test_root_preference_resets_with_each_go(self):
-        # A depth-three search finds Qg1. A new depth one starts from Qd4.
+    def test_table_survives_go_and_clears_on_new_game(self):
+        # The saved search helps depth one find Qg1. With an empty table
+        # the same board gives Qd4 again.
         self.send("position fen 7k/8/4K3/8/6Q1/8/8/8 w - - 0 1\n")
         self.expect_search(3, "cp", 1067, "g4g1", nodes=188)
-        self.expect_search(1, "cp", 1042, "g4d4", nodes=62)
-        self.expect_search(3, "cp", 1076, "g4g1", nodes=188)
+        self.send("position fen 7k/8/4K3/8/6Q1/8/8/8 w - - 0 1\n")
+        self.expect_search(1, "cp", 1067, "g4g1", nodes=34)
+        self.send("ucinewgame\n")
+        self.expect_search(1, "cp", 1035, "g4d4", nodes=62)
         self.expect_state({"e6": "K", "g4": "Q", "h8": "k"})
         self.send("quit\n")
         self.expect_exit()
@@ -1384,7 +1387,7 @@ class UciTests(unittest.TestCase):
         self.send("quit\n")
         self.expect_exit()
 
-    def test_corrections_survive_go_until_new_game(self):
+    def test_search_memory_survives_visiting_another_position(self):
         self.send("position startpos\ngo depth 4\n")
         first = [self.read_search_info(depth) for depth in range(1, 5)]
         self.expect("bestmove e2e4")
@@ -1392,7 +1395,7 @@ class UciTests(unittest.TestCase):
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
         self.expect_search(3, "cp", 217, "d1f1", nodes=115)
         self.send("position startpos\ngo depth 1\n")
-        self.assertEqual(self.read_search_info(1), ("cp", 119, 40, ["e2e4"]))
+        self.assertEqual(self.read_search_info(1), ("cp", 219, 40, ["e2e4"]))
         self.expect("bestmove e2e4")
         self.send("ucinewgame\ngo depth 4\n")
         self.assertEqual([self.read_search_info(depth) for depth in range(1, 5)], first)
@@ -1564,7 +1567,7 @@ class UciTests(unittest.TestCase):
         # Bxc6 no longer appears to win a whole knight at depth one.
         self.send("position startpos moves e2e4 e7e5 g1f3 b8c6 f1b5 a7a6\n")
         self.expect_search(1, "cp", 91, "b5c6", nodes=47)
-        self.expect_search(2, "cp", 91, "b5c6", nodes=82)
+        self.expect_search(2, "cp", 91, "b5c6", nodes=79)
         self.send("position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\n")
         self.expect_search(3, "cp", 74, "e2a6", nodes=314)
         self.send("quit\n")
@@ -1629,10 +1632,9 @@ class UciTests(unittest.TestCase):
         for depth, seldepth, nodes in [(1, 1, 43), (2, 2, 66), (3, 2, 89), (4, 2, 112)]:
             self.assertEqual(self.read_search_info(depth, seldepth), ("mate", 1, nodes, ["g6g7"]))
         self.expect("bestmove g6g7")
-        # Only normal search prunes by mate distance; depth one still sends
-        # every child to quiescence, including when a fresh go follows.
+        # A second search can reuse saved bounds while looking for the mate.
         self.send("go depth 1\n")
-        self.assertEqual(self.read_search_info(1, 1), ("mate", 1, 43, ["g6g7"]))
+        self.assertEqual(self.read_search_info(1, 1), ("mate", 1, 38, ["g6g7"]))
         self.expect("bestmove g6g7")
         self.expect_state({"f6": "K", "g6": "Q", "h8": "k"})
         self.send("quit\n")
@@ -1675,6 +1677,7 @@ class UciTests(unittest.TestCase):
                 # every quiet move reaches the draw threshold in the child.
                 bestmove = before_draw if clock == 98 else at_depth_one
                 self.expect_search(1, "cp", 583 if clock == 98 else 0, bestmove)
+                self.send("ucinewgame\n")
                 self.expect_search(3, "cp", 0, before_draw if clock == 98 else at_depth_three)
         self.send("quit\n")
         self.expect_exit()
@@ -1729,11 +1732,11 @@ class UciTests(unittest.TestCase):
     def test_repetition_requires_repeated_game_history(self):
         base = "position fen 4r2k/8/8/8/8/8/8/KN6 w - - 0 1"
         cycle = "b1a3 h8g8 a3b1 g8h8"
-        for moves, score in [("", -61), (" moves " + cycle, -60)]:
+        for moves, nodes in [("", 43), (" moves " + cycle, 31)]:
             self.send(base + moves + "\n")
-            self.expect_search(1, "cp", score, "b1c3", nodes=43)
+            self.expect_search(1, "cp", -61, "b1c3", nodes=nodes)
         self.send(base + " moves " + cycle + " " + cycle + "\n")
-        for nodes in [22, 19]:
+        for nodes in [25, 17]:
             self.expect_search(3, "cp", 0, "b1a3", nodes=nodes)
             self.expect_state({"a1": "K", "b1": "N", "e8": "r", "h8": "k"},
                               halfmove=8, fullmove=5)

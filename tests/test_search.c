@@ -1271,9 +1271,16 @@ static void test_transposition_entry(void)
         assert(entry->static_eval == -400 && entry->score == 500);
         expect_same_move(entry->move, capture);
     }
+}
 
+static void test_table_group_replacement(void)
+{
+    clear_search_table(&table);
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
+    struct Move capture = legal_move_named(position, "b1g1");
+    save_search_result(&table, &position, -400, 500, 1, 0, BOUND_EXACT, 1, &capture);
     /* These three boards share group 6669 with the saved rook capture.
-       The first two fit beside it. The third must reuse an occupied slot. */
+       At equal depth and age, the first occupied slot loses the tie. */
     char *boards[] = {
         "7k/5p2/1P6/8/8/8/2P5/KR4q1",
         "7k/7p/7P/8/8/8/7P/KR4q1",
@@ -1283,15 +1290,16 @@ static void test_transposition_entry(void)
     set_start_position(&start);
     save_search_result(&table, &start, 27, 27, 1, 0, BOUND_EXACT, 0, NULL);
     assert(table_group_index(search_table_key(&position)) == 6669);
+    struct TranspositionEntry *entry;
     for (int i = 0; i < 3; i++) {
         struct Position fresh = position_from_fen(boards[i], "w", "-");
         assert(table_group_index(search_table_key(&fresh)) == 6669);
         assert(find_table_entry(&table, &fresh) == NULL);
         assert(find_saved_move(&table, &position) != NULL);
-        save_search_result(&table, &fresh, 0, 0, EVAL_ONLY_DEPTH, 0, BOUND_NONE, 0, NULL);
+        save_search_result(&table, &fresh, 0, 0, 1, 0, BOUND_UPPER, 0, NULL);
         entry = find_table_entry(&table, &fresh);
         assert(entry != NULL && entry->static_eval == 0);
-        assert(entry->bound == BOUND_NONE && entry->move.from == -1);
+        assert(entry->bound == BOUND_UPPER && entry->move.from == -1);
     }
     assert(find_table_entry(&table, &position) == NULL);
     assert(find_table_entry(&table, &start)->score == 27);
@@ -1302,6 +1310,36 @@ static void test_transposition_entry(void)
     entry = find_table_entry(&table, &position);
     assert(entry->depth == EVAL_ONLY_DEPTH && entry->score == -400);
     assert(entry->bound == BOUND_LOWER && entry->move.from == -1);
+
+    /* Across the wrap from 31 to 0, the old depth-ten result is worth two.
+       A hit refreshes the depth-four entry. The new depth-three entry
+       also survives when the fourth board needs a slot. */
+    clear_search_table(&table);
+    table.generation = 31;
+    struct Position four = position_from_fen(boards[0], "w", "-");
+    struct Position three = position_from_fen(boards[1], "w", "-");
+    struct Position incoming = position_from_fen(boards[2], "w", "-");
+    save_search_result(&table, &position, 0, 500, 10, 0, BOUND_EXACT, 1, &capture);
+    entry = find_table_entry(&table, &position);
+    save_search_result(&table, &four, 0, 140, 4, 0, BOUND_LOWER, 0, NULL);
+    begin_table_search(&table);
+    assert(table.generation == 0);
+    assert(replacement_value(entry, table.generation) == 2);
+    assert(find_table_entry(&table, &four)->score == 140);
+    save_search_result(&table, &three, 0, 130, 3, 0, BOUND_UPPER, 0, NULL);
+    save_search_result(&table, &incoming, 0, 0, EVAL_ONLY_DEPTH, 0, BOUND_NONE, 0, NULL);
+    assert(find_table_entry(&table, &position) == NULL);
+    assert(find_table_entry(&table, &four)->score == 140);
+    assert(find_table_entry(&table, &three)->score == 130);
+    assert(find_table_entry(&table, &incoming)->move.from == -1);
+
+    /* Now all entries are current. At depths five, four and three,
+       it is the third slot that gives way. */
+    save_search_result(&table, &incoming, 0, 150, 5, 0, BOUND_EXACT, 0, NULL);
+    save_search_result(&table, &position, 0, 500, 1, 0, BOUND_LOWER, 0, &capture);
+    assert(find_table_entry(&table, &three) == NULL);
+    assert(find_table_entry(&table, &four)->score == 140);
+    assert(find_table_entry(&table, &incoming)->score == 150);
 }
 
 static void test_table_replacement(void)
@@ -3935,6 +3973,7 @@ int main(void)
     test_saved_static_eval();
     test_table_groups();
     test_transposition_entry();
+    test_table_group_replacement();
     test_table_replacement();
     test_scout_table_cutoff();
     test_checked_capture_cutoff();

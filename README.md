@@ -5388,6 +5388,45 @@ difference in the fixed-depth suite.
 For this lesson a full group replaces its entries in turn. The next
 lesson covers how the reference chooses an entry using depth and age.
 
+## Lesson 122 — Which result gives up its slot?
+
+Suppose three positions share a group. Their saved depths are ten, four,
+and three plies. The depth-ten result came from the previous search.
+The depth-four result was found again in this search, and the depth-three
+result was just saved. A fourth position needs a slot. Which one goes?
+
+| Saved depth | Searches since the last save or hit | Depth minus eight times age |
+| ---: | ---: | ---: |
+| 10 | 1 | 2 |
+| 4 | 0 | 4 |
+| 3 | 0 | 3 |
+
+The depth-ten entry gives up its slot. Its replacement value is **2**,
+the lowest of the three. Looking up the depth-four entry brought its age
+back to zero even though its saved score stayed the same. If all three
+entries are current, the shallowest one goes. A tie goes to the first
+slot with the lowest value. Empty slots are always used first.
+
+The reference packs its generation, bound and PV flag into one byte.
+Advancing one search adds eight to that byte, leaving room for 32
+generations. Our C code keeps the generation in its own integer,
+counts from 0 through 31, and subtracts eight plies for each generation
+of age. A result saved at 31 and queried at 0 is one search old.
+After a full 32 searches the counter repeats. The collision test uses
+the four boards from Lesson 121 to exercise the wrap and the tie.
+
+Each accepted `go` starts one generation. Its iterative-deepening
+passes and aspiration retries share it. A `position` command leaves
+the table available, so another search can use results it finds again.
+`ucinewgame` clears the entries.
+
+You can see this with `position fen 7k/8/4K3/8/6Q1/8/8/8 w - - 0 1`.
+In the C engine, `go depth 3` finds **Qg1**. Follow it with `go depth 1`
+and the engine finds **Qg1** in 34 nodes. The reference also chooses
+**Qg1** on that second search and visits 29 nodes. In the C engine,
+send `ucinewgame` and repeat `go depth 1` on the same board. The
+empty-table search chooses **Qd4** in 62 nodes.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
