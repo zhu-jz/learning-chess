@@ -1420,7 +1420,7 @@ class UciTests(unittest.TestCase):
         self.expect("bestmove e2e4")
         # Visit another board, then return to the starting pawn structure.
         self.send("position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1\n")
-        self.expect_search(3, "cp", 217, "d1f1", nodes=115)
+        self.expect_search(3, "cp", 217, "d1f1", nodes=113)
         self.send("position startpos\ngo depth 1\n")
         self.assertEqual(self.read_search_info(1), ("cp", 219, 40, ["e2e4"]))
         self.expect("bestmove e2e4")
@@ -1469,8 +1469,8 @@ class UciTests(unittest.TestCase):
                 reports = [self.read_search_info(depth) for depth in range(1, last_depth + 1)]
                 final_pv = reports[-1][3]
                 if position == kiwipete:
-                    # The reference searches 196 nodes here. Track the C count too.
-                    self.assertEqual(reports[1], ("cp", 74, 199, ["e2a6", "b4c3", "d2c3"]))
+                    # After Bxa6 the exchange test skips three losing captures.
+                    self.assertEqual(reports[1], ("cp", 74, 196, ["e2a6", "b4c3", "d2c3"]))
                 if position == promotion:
                     self.assertEqual(reports, [("cp", 856, 11, ["c7c8q"]),
                                                ("cp", 856, 21, ["c7c8q"]),
@@ -1596,7 +1596,7 @@ class UciTests(unittest.TestCase):
         self.expect_search(1, "cp", 91, "b5c6", nodes=47)
         self.expect_search(2, "cp", 91, "b5c6", nodes=79)
         self.send("position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\n")
-        self.expect_search(3, "cp", 74, "e2a6", nodes=314)
+        self.expect_search(3, "cp", 74, "e2a6", nodes=289)
         self.send("quit\n")
         self.expect_exit()
 
@@ -1669,8 +1669,9 @@ class UciTests(unittest.TestCase):
 
     def test_mate_distance_preserves_longer_mating_lines(self):
         for board, side, score, nodes, pv in [
-                ("8/2Q5/8/8/8/5K2/8/6k1", "w", 2, 176, ["c7g3", "g1f1", "g3f2"]),
-                ("8/2Q5/8/8/8/5K2/8/7k", "b", -2, 59, ["h1g1", "c7g3", "g1h1", "g3g2"])]:
+                ("8/2Q5/8/8/8/5K2/8/6k1", "w", 2, 174, ["c7g3", "g1f1", "g3f2"]),
+                # The reference finds the same mate in 51 nodes with Black to move.
+                ("8/2Q5/8/8/8/5K2/8/7k", "b", -2, 56, ["h1g1", "c7g3", "g1h1", "g3g2"])]:
             with self.subTest(side=side):
                 self.send(f"ucinewgame\nposition fen {board} {side} - - 0 1\ngo depth 4\n")
                 reports = [self.read_search_info(depth) for depth in range(1, 5)]

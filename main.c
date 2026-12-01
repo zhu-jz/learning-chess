@@ -3305,18 +3305,30 @@ static int search_window(const struct Position *position, int depth, int ply, in
         int last = reply_value(replies, piece, to);
         int two_back = reply_value(two_plies_back, piece, to);
         int four_back = reply_value(four_plies_back, piece, to);
-        /* This history test handles quiet moves at shallow child depths. */
-        if (can_prune && hints != NULL && result->score > TABLEBASE_LOSS
-            && is_quiet_move(position, moves[i]) && !is_in_check(&child, child.side_to_move)) {
-            int history_score = 128 * (last + two_back + four_back);
-            if (history_score < -3875 * (depth - 1)) {
+        if (can_prune && result->score > TABLEBASE_LOSS) {
+            if (!is_quiet_move(position, moves[i]) || is_in_check(&child, child.side_to_move)) {
+                /* With more depth, allow a larger material loss on this square. */
+                int threshold = -214 * depth;
+                if (!exchange_reaches(position, moves[i], threshold)) {
 #ifdef TRACE_SEARCH_MOVES
-                char skipped[6];
-                move_to_string(moves[i], skipped);
-                fprintf(stderr, "history-prune %s entries %d %d %d depth %d nodes %llu\n",
-                        skipped, last, two_back, four_back, depth, stats->nodes);
+                    char skipped[6];
+                    move_to_string(moves[i], skipped);
+                    fprintf(stderr, "exchange-prune ply %d depth %d move %s threshold %d nodes %llu\n",
+                            ply, depth, skipped, threshold, stats->nodes);
 #endif
-                continue;
+                    continue;
+                }
+            } else if (hints != NULL) {
+                int history_score = 128 * (last + two_back + four_back);
+                if (history_score < -3875 * (depth - 1)) {
+#ifdef TRACE_SEARCH_MOVES
+                    char skipped[6];
+                    move_to_string(moves[i], skipped);
+                    fprintf(stderr, "history-prune %s entries %d %d %d depth %d nodes %llu\n",
+                            skipped, last, two_back, four_back, depth, stats->nodes);
+#endif
+                    continue;
+                }
             }
         }
         /* The child needs the history score of the move that reached it.

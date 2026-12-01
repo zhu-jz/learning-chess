@@ -2797,7 +2797,7 @@ static void test_capture_history_after_saved_move(void)
     assert(negamax(&position, 3, 0, PV_NODE, -2000, 2000, -1, &check,
                    NULL, &hints, &stats, &result));
     expect_same_move(result.pv[0], queen);
-    assert(result.score == 1000 && stats.nodes == 78);
+    assert(result.score == 1000 && stats.nodes == 76);
 }
 
 static void test_capture_history(void)
@@ -3026,7 +3026,7 @@ static void test_evasions_after_saved_block(void)
     assert(negamax(&position, 4, 0, PV_NODE, -2000, 2000, -1, &block,
                    NULL, &hints, &stats, &result));
     expect_same_move(result.pv[0], kf1);
-    assert(result.score == -200 && stats.nodes == 29);
+    assert(result.score == -200 && stats.nodes == 25);
 }
 
 static void test_previous_move_evasions(void)
@@ -4018,7 +4018,7 @@ int main(void)
     stats.nodes = 0;
     stats.deepest_pv_ply = 0;
     int success = negamax(&position, 4, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE, -1, NULL, NULL, NULL, &stats, &result);
-    assert(success && result.pv_length == 4 && stats.nodes == 159);
+    assert(success && result.pv_length == 4 && stats.nodes == 153);
     check_pv(position, result, 0);
     stats.nodes = 0;
     stats.deepest_pv_ply = 0;

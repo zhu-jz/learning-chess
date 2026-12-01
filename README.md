@@ -5554,6 +5554,40 @@ The UCI limit is now five so a scout below the root can reach this code.
 On the pawn position above, both engines finish with **+8 cp**, the line
 `e1d2 h8g7 d2c3 g7f6`, and **355 nodes**.
 
+## Lesson 126 — How much material can a checking move give up?
+
+Try the queen and rook position from the exchange lessons.
+
+```text
+position fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1
+go depth 3
+```
+
+White tries **Qf1**. Black has already searched **…e5** when the move
+picker offers **…Rd1+**. The check is legal, but the queen on f1 can take
+the rook on d1. With one ply left at this node, both engines skip the
+check. Their node counters stay at 90. Both finish the iteration at
+**113 nodes**, with **+217 cp** and the line `d1f1 d5a5 a1b2`.
+
+In the ordinary move loop, captures, promotions, and moves that give check
+use the same static exchange test. Look at the board before the move and
+ask whether the exchange on its destination can reach `-214 * depth` in
+the reference's internal material units. One ply allows a loss of 214
+units. Two plies allow 428, giving the engine more room to explore a
+sacrifice. The reference's exchange test treats en passant, promotions,
+and castling as passing any nonpositive threshold.
+
+Three conditions enable this shortcut. The search is below the root, the
+moving side still has a knight, bishop, rook, or queen, and an earlier
+move has scored above the tablebase-loss bound. That last condition keeps
+the first legal reply available even if it loses material. A move that
+fails the test is skipped before the search counts its child.
+
+In Kiwipete, after **Bxa6**, both engines reject **…Nbxd5**, **…Nxe4**,
+and **…Nfxd5** at node 149. The previous C engine searched all three.
+The depth-two total drops from 199 to the reference's **196 nodes**, with
+the same line `e2a6 b4c3 d2c3`.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
