@@ -5675,6 +5675,57 @@ Both engines skip **Qc2** at node 45. In the fourth iteration they skip
 two against Black with the line `h1g1 c7g3 g1h1 g3g2`. The previous
 C engine visited 56 nodes. Both engines now visit **51**.
 
+## Lesson 129 — Can a quiet move afford to lose material on its new square?
+
+```text
+ucinewgame
+position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1
+go depth 5
+```
+
+In Kiwipete, follow **Bxa6 bxc3**. At node 412 White considers moving
+the other bishop from d2 to h6. The square is empty, so **Bh6** gains
+nothing on arrival. Black can play **…Bxh6** with the bishop on g7.
+Lesson 128's estimate let **Bh6** through. Now the search asks whether
+White can afford the exchange on h6.
+
+A quiet move that gives no check uses the depth already adjusted by move
+history. Set a negative depth to zero, then multiply its square by −25
+to get the minimum acceptable exchange score. The scores are in the
+reference's internal material units.
+
+| Adjusted depth | Minimum exchange score |
+| ---: | ---: |
+| 0 | 0 |
+| 1 | −25 |
+| 2 | −100 |
+| 3 | −225 |
+
+At depth zero, breaking even is enough. **Bh6** loses material, so both
+engines skip it before counting a child. The same rule can allow a
+sacrifice deeper in the tree. For example, the focused search test uses
+a pawn push that loses 208 units. At an adjusted depth of two the pawn
+stays put. At three the search tries the push.
+
+The first legal move still gets searched. Below the root, once the moving
+side has non-pawn material and an earlier move has scored above the
+tablebase-loss bound, subsequent moves face the exchange test. Captures,
+promotions, and checks keep the threshold from Lesson 126. All use the
+same exchange calculation on the board before the move.
+
+Both engines finish Kiwipete at **565 nodes**, with **+74 cp** and the line
+`e2a6 b4c3 d2c3 h3g2 f3g2`. Their played moves agree in order across
+all five iterations. The starting position also matches move for move,
+finishing at **600 nodes** with `e2e4 d7d5 e4d5`.
+
+To repeat the comparison for fresh searches of all 12 standard positions
+at all five depths, run the following command from the project root.
+All 60 results match on best move, score, principal variation, and nodes.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --max-depth 5 --strict
+```
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

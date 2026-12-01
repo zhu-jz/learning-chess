@@ -1459,8 +1459,8 @@ static int exchange_reply(const struct Position *remaining, const struct Exchang
     return best;
 }
 
-/* The first capture is compulsory. A reply only matters if it can turn
-   a passing result into a failure, so equality on the first move counts. */
+/* Assume the first move is played. On an empty destination its gain starts
+   at zero. The opponent can then take the moving piece if the exchange pays. */
 static int exchange_reaches(const struct Position *position, struct Move move, int threshold)
 {
     if (move.promotion != EMPTY || move.en_passant_capture_square != -1 || move.rook_from != -1)
@@ -3340,19 +3340,9 @@ static int search_window(const struct Position *position, int depth, int ply, in
                     continue;
                 }
             }
-            if (!is_quiet_move(position, moves[i]) || gives_check) {
-                /* With more depth, allow a larger material loss on this square. */
-                int threshold = -214 * depth;
-                if (!exchange_reaches(position, moves[i], threshold)) {
-#ifdef TRACE_SEARCH_MOVES
-                    char skipped[6];
-                    move_to_string(moves[i], skipped);
-                    fprintf(stderr, "exchange-prune ply %d depth %d move %s threshold %d nodes %llu\n",
-                            ply, depth, skipped, threshold, stats->nodes);
-#endif
-                    continue;
-                }
-            } else {
+            /* Captures and checks use the remaining search depth. */
+            int threshold = -214 * depth;
+            if (is_quiet_move(position, moves[i]) && !gives_check) {
                 int history_score = 128 * (last + two_back + four_back);
                 if (hints != NULL && estimated_depth < 4 && history_score < -3875 * (depth - 1)) {
 #ifdef TRACE_SEARCH_MOVES
@@ -3378,6 +3368,20 @@ static int search_window(const struct Position *position, int depth, int ply, in
 #endif
                     continue;
                 }
+                /* A quiet move uses its history-adjusted depth. At zero
+                   plies it must at least break even on its new square. */
+                if (estimated_depth < 0)
+                    estimated_depth = 0;
+                threshold = clamp_score(-25LL * estimated_depth * estimated_depth, INT_MIN, 0);
+            }
+            if (!exchange_reaches(position, moves[i], threshold)) {
+#ifdef TRACE_SEARCH_MOVES
+                char skipped[6];
+                move_to_string(moves[i], skipped);
+                fprintf(stderr, "exchange-prune ply %d depth %d move %s threshold %d nodes %llu\n",
+                        ply, depth, skipped, threshold, stats->nodes);
+#endif
+                continue;
             }
         }
         /* The child needs the history score of the move that reached it.

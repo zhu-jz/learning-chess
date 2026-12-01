@@ -2866,6 +2866,41 @@ static void test_quiet_futility(void)
     }
 }
 
+static void test_quiet_exchange_pruning(void)
+{
+    /* d3 is empty. The knight on e5 can take a pawn that advances there,
+       and White has no recapture. Its loss in exchange units is 208. */
+    struct Position position = position_from_fen("7k/8/8/4n3/8/8/3P4/KN6", "w", "-");
+    position.halfmove_clock = 99;
+    struct Move first = legal_move_named(position, "b1a3");
+    struct Move push = legal_move_named(position, "d2d3");
+    assert(exchange_reaches(&position, push, -208));
+    assert(!exchange_reaches(&position, push, -207));
+
+    /* Na3 reaches the fifty-move draw. Try d3 next, giving it 300 reply
+       history points plus either 83 or 84 main history points. This raises
+       its estimated depth from zero to two or three plies, respectively. */
+    for (int main_history = 83; main_history <= 84; main_history++) {
+        clear_move_hints(&hints);
+        hints.killers[4][0] = first;
+        hints.killers[4][1] = push;
+        for (int ply = 1; ply <= 4; ply++) {
+            hints.replies_at_ply[ply] = &hints.continuation[BLACK_KING][ply];
+            hints.replies_at_ply[ply]->score[WHITE_PAWN][push.to] = 100;
+        }
+        hints.quiet_history[WHITE][push.from][push.to] = main_history;
+        struct SearchStats stats = { 0 };
+        stats.static_eval_at_ply[2] = 100;
+        struct SearchResult result;
+        assert(negamax(&position, 1, 4, SCOUT_NODE, 180, 181,
+                       63, &first, NULL, &hints, &stats, &result));
+        if (main_history == 83)
+            assert(stats.nodes == 1);  /* A loss of 208 exceeds 25 * 2 * 2. */
+        else
+            assert(stats.nodes == 2);  /* The same loss fits within 25 * 3 * 3. */
+    }
+}
+
 static void test_capture_history_after_saved_move(void)
 {
     struct Position position = position_from_fen("7k/8/8/3r2p1/2P5/8/8/K2Q4", "w", "-");
@@ -4265,6 +4300,7 @@ int main(void)
     test_quiet_move_limit();
     test_reply_history_pruning();
     test_quiet_futility();
+    test_quiet_exchange_pruning();
     test_capture_history_after_saved_move();
     test_capture_history();
     test_quiescence_capture_history();

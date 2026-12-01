@@ -1,4 +1,4 @@
-"""Compare independent single-worker UCI searches at depths one through four."""
+"""Compare independent single-worker UCI searches at each requested depth."""
 
 import argparse
 from pathlib import Path
@@ -72,23 +72,27 @@ def search(command, position, depth, options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engine", type=Path)
+    parser.add_argument("--max-depth", type=int, choices=range(1, 6), default=4,
+                        help="last depth to compare (default 4)")
     parser.add_argument("--strict", action="store_true", help="fail if any pair differs")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     reference = [sys.executable, "-B", str(root / "minifish-reference-2026-11-05" / "__main__.py")]
     options = "setoption name Threads value 1\nsetoption name Hash value 1\n"
     matched = 0
-    print(f"{'Position':23} {'D1':5} {'D2':5} {'D3':5} D4")
+    depths = range(1, args.max_depth + 1)
+    headings = [f"D{depth}" for depth in depths]
+    print(f"{'Position':23} " + " ".join(f"{label:5}" for label in headings))
     for name, position in POSITIONS:
         row = []
-        for depth in range(1, 5):
+        for depth in depths:
             ours = search([str(args.engine.resolve())], position, depth, "")
             theirs = search(reference, position, depth, options)
             differences = "".join(label for label, a, b in zip("BSPN", ours, theirs) if a != b)
             row.append(differences or "OK")
             matched += ours == theirs
         print(f"{name:23} " + " ".join(f"{cell:5}" for cell in row), flush=True)
-    total = 4 * len(POSITIONS)
+    total = len(depths) * len(POSITIONS)
     print(f"{matched}/{total} exact. Differences: B bestmove, S score, P principal variation, N nodes.")
     return int(args.strict and matched < total)
 
