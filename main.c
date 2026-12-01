@@ -3317,16 +3317,17 @@ static int search_window(const struct Position *position, int depth, int ply, in
         int last = reply_value(replies, piece, to);
         int two_back = reply_value(two_plies_back, piece, to);
         int four_back = reply_value(four_plies_back, piece, to);
+        int main_history = quiet_history_value(position, moves[i], hints);
         if (can_prune && result->score > TABLEBASE_LOSS) {
             int gives_check = is_in_check(&child, child.side_to_move);
             int victim = position->board[moves[i].to];
+            int reduction = base_move_reduction(depth, i + 1, static_eval > earlier_eval,
+                                                beta - alpha, stats->root_window);
+            int estimated_depth = child_depth - reduction / 1024;
+            if (estimated_depth < 0)
+                estimated_depth = 0;
             if (victim != EMPTY && !in_check && !gives_check && node_type != PV_NODE) {
                 /* Estimate how much this capture could add at its likely search depth. */
-                int reduction = base_move_reduction(depth, i + 1, static_eval > earlier_eval,
-                                                    beta - alpha, stats->root_window);
-                int estimated_depth = child_depth - reduction / 1024;
-                if (estimated_depth < 0)
-                    estimated_depth = 0;
                 int estimate = static_eval + exchange_price(victim) + 424 + 138 * estimated_depth
                              + capture_history_value(position, moves[i], hints) / 7;
                 if (estimated_depth < 7 && estimate < alpha) {
@@ -3351,9 +3352,9 @@ static int search_window(const struct Position *position, int depth, int ply, in
 #endif
                     continue;
                 }
-            } else if (hints != NULL) {
+            } else {
                 int history_score = 128 * (last + two_back + four_back);
-                if (history_score < -3875 * (depth - 1)) {
+                if (hints != NULL && estimated_depth < 4 && history_score < -3875 * (depth - 1)) {
 #ifdef TRACE_SEARCH_MOVES
                     char skipped[6];
                     move_to_string(moves[i], skipped);
@@ -3362,15 +3363,28 @@ static int search_window(const struct Position *position, int depth, int ply, in
 #endif
                     continue;
                 }
+                /* Good history gives a quiet move more room. A move that has
+                   already raised alpha leaves less room for its siblings. */
+                history_score += 128 * main_history;
+                estimated_depth += history_score / 16384;
+                int margin = alpha > starting_alpha ? 147 : 237;
+                int estimate = static_eval + margin + 125 * estimated_depth + history_score / 64;
+                if (!in_check && estimated_depth < 11 && estimate <= alpha) {
+#ifdef TRACE_SEARCH_MOVES
+                    char skipped[6];
+                    move_to_string(moves[i], skipped);
+                    fprintf(stderr, "quiet-futility ply %d move %s depth %d estimate %d alpha %d nodes %llu\n",
+                            ply, skipped, estimated_depth, estimate, alpha, stats->nodes);
+#endif
+                    continue;
+                }
             }
         }
         /* The child needs the history score of the move that reached it.
            Missing continuation rows represent the frames before the root. */
         stats->move_number_at_ply[ply] = i + 1;
-        int main_history = 0;
         if (hints != NULL) {
             signed char *move_history = &hints->quiet_history[position->side_to_move][moves[i].from][to];
-            main_history = *move_history;
             hints->noncapture_history[ply] = NULL;
             hints->penalize_if_refuted[ply] = 0;
             if (position->board[moves[i].to] == EMPTY && moves[i].en_passant_capture_square == -1) {

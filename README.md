@@ -5630,6 +5630,51 @@ The depth-four result is **Bxa6**, **+74 cp**, and
 Both engines play the same 395 moves in the same order, including the
 earlier iterations.
 
+## Lesson 128 — Can a quiet move raise alpha?
+
+```text
+ucinewgame
+position fen 8/2Q5/8/8/8/5K2/8/7k b - - 0 1
+go depth 4
+```
+
+After **…Kg1**, White finds **Qg3+**, leading to mate. The search can
+still consider other queen moves. At node 45, with the mating score
+already setting alpha to 31996, White considers **Qc2**. Its destination
+is empty and it gives no check. How much could this move improve the
+position?
+
+Start with the estimated child depth from Lesson 127. The engine first
+looks up how this move fared as a reply to the moves one, two, and four
+plies back. When the estimated depth is below four, a sufficiently poor
+reply history can already discard the move. For a surviving quiet move,
+add the main history entry for its starting and destination squares.
+Each of the four entries carries a weight of 128.
+
+```text
+adjusted depth = estimated child depth + weighted history / 16384
+estimate = static evaluation + margin + 125 * adjusted depth + weighted history / 64
+```
+
+The margin starts at 237 and falls to 147 once an earlier move at this
+node has raised alpha. History affects both the score allowance and the
+depth allowance. Integer division rounds toward zero, and the adjusted
+depth can be negative. For **Qc2** the static evaluation is 2081, the
+adjusted depth is zero, and the weighted history is −256. The estimate
+is **2081 + 147 − 4 = 2224**, well below 31996.
+
+This test skips a move when its estimate is **at or below alpha** and
+its adjusted depth is below eleven. It applies below the root, after
+an earlier move has scored above the tablebase-loss bound, with non-pawn
+material on the moving side. The mover must start out of check and the
+move must give no check. Both scout and principal-variation searches
+use this test.
+
+Both engines skip **Qc2** at node 45. In the fourth iteration they skip
+**Qc2**, **Qc3**, **Qc4**, and **Qf4** at node 51. They report mate in
+two against Black with the line `h1g1 c7g3 g1h1 g3g2`. The previous
+C engine visited 56 nodes. Both engines now visit **51**.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

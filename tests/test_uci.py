@@ -1670,8 +1670,7 @@ class UciTests(unittest.TestCase):
     def test_mate_distance_preserves_longer_mating_lines(self):
         for board, side, score, nodes, pv in [
                 ("8/2Q5/8/8/8/5K2/8/6k1", "w", 2, 174, ["c7g3", "g1f1", "g3f2"]),
-                # The reference finds the same mate in 51 nodes with Black to move.
-                ("8/2Q5/8/8/8/5K2/8/7k", "b", -2, 56, ["h1g1", "c7g3", "g1h1", "g3g2"])]:
+                ("8/2Q5/8/8/8/5K2/8/7k", "b", -2, 51, ["h1g1", "c7g3", "g1h1", "g3g2"])]:
             with self.subTest(side=side):
                 self.send(f"ucinewgame\nposition fen {board} {side} - - 0 1\ngo depth 4\n")
                 reports = [self.read_search_info(depth) for depth in range(1, 5)]

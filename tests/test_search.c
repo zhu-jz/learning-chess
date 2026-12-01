@@ -2297,7 +2297,7 @@ static void test_mate_distance_pruning(void)
             { highest, INFINITE_SCORE },
             { highest - 1, INFINITE_SCORE }
         };
-        unsigned long long nodes[] = { 0, 1, 0, 2 };
+        unsigned long long nodes[] = { 0, 1, 0, 1 };
         int scores[] = { lowest, 0, highest, 0 };
         for (int j = 0; j < 4; j++) {
             stats.nodes = 0;
@@ -2718,12 +2718,12 @@ static void test_quiet_move_limit(void)
     struct Position position = position_from_fen("7k/8/8/8/8/8/8/KN6", "w", "-");
     struct SearchStats stats = { 0 };
     struct SearchResult result;
-    /* Every move is quiet and the knight is worth 300. A high alpha lets
-       us count exactly how many candidates survive at depth one. */
+    /* Alpha is above the knight's value of 300 and below the futility
+       estimate, so the move-count limit decides how many moves survive. */
     for (int earlier = 299; earlier <= 301; earlier++) {
         stats.nodes = 0;
         stats.static_eval_at_ply[0] = earlier;
-        assert(negamax(&position, 1, 2, SCOUT_NODE, 1000, 1001,
+        assert(negamax(&position, 1, 2, SCOUT_NODE, 450, 451,
                        -1, NULL, NULL, NULL, &stats, &result));
         assert(stats.nodes == (earlier < 300 ? 4 : 2));
     }
@@ -2739,7 +2739,7 @@ static void test_quiet_move_limit(void)
     hints.replies_at_ply[2]->score[WHITE_KNIGHT][hints.killers[2][1].to] = 2;
     hints.replies_at_ply[2]->score[WHITE_KING][hints.countermove[BLACK_KING][63].to] = 2;
     stats.nodes = 0;
-    assert(negamax(&position, 1, 2, SCOUT_NODE, 1000, 1001,
+    assert(negamax(&position, 1, 2, SCOUT_NODE, 450, 451,
                    63, NULL, NULL, &hints, &stats, &result));
     assert(stats.nodes == 3);
 
@@ -2781,7 +2781,7 @@ static void test_reply_history_pruning(void)
     for (int oldest = -1; oldest <= 0; oldest++) {
         stats.nodes = 0;
         hints.replies_at_ply[1]->score[WHITE_KNIGHT][second.to] = oldest;
-        assert(negamax(&position, 1, 4, SCOUT_NODE, 1000, 1001,
+        assert(negamax(&position, 1, 4, SCOUT_NODE, 450, 451,
                        63, NULL, NULL, &hints, &stats, &result));
         assert(stats.nodes == (oldest < 0 ? 1 : 2));
     }
@@ -2792,7 +2792,7 @@ static void test_reply_history_pruning(void)
     for (int oldest = -31; oldest <= -30; oldest++) {
         stats.nodes = 0;
         hints.replies_at_ply[1]->score[WHITE_KNIGHT][second.to] = oldest;
-        assert(negamax(&position, 2, 4, SCOUT_NODE, 1000, 1001,
+        assert(negamax(&position, 2, 4, SCOUT_NODE, 450, 451,
                        63, NULL, NULL, &hints, &stats, &result));
         assert(stats.nodes == (oldest == -31 ? 2 : 3));
     }
@@ -2819,11 +2819,51 @@ static void test_reply_history_pruning(void)
     hints.replies_at_ply[1] = &hints.continuation[BLACK_KING][63];
     hints.replies_at_ply[1]->score[WHITE_KING][ka2.to] = 2;
     hints.replies_at_ply[1]->score[WHITE_QUEEN][qb1.to] = 2;
+    stats.root_window = 0; /* Start a new search with the wider PV window. */
     assert(negamax(&position, 1, 1, PV_NODE, -INFINITE_SCORE, 200,
                    63, &first, NULL, &hints, &stats, &result));
     expect_move(result, "d1b1");
     assert(hints.quiet_history[WHITE][kb1.from][kb1.to] == 0);
     assert(hints.quiet_history[WHITE][ka2.from][ka2.to] == -2);
+}
+
+static void test_quiet_futility(void)
+{
+    /* Na3 is tried first. Both knight moves reach the fifty-move draw,
+       so neither raises alpha and the number of nodes tells us if Nc3 ran. */
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KN6", "w", "-");
+    position.halfmove_clock = 99;
+    struct Move first = legal_move_named(position, "b1a3");
+    struct Move second = legal_move_named(position, "b1c3");
+    struct {
+        int depth, main_history, last_reply, alpha, nodes;
+    } cases[] = {
+        { 1,    0,  0, 536, 2 },  /* 300 + 237 = 537. */
+        { 1,    0,  0, 537, 1 },
+        { 1,   -1,  0, 535, 1 },  /* A negative entry lowers the estimate by two. */
+        { 1,  127,  0, 791, 1 },  /* 127 history points add 254 score units. */
+        { 1,  127,  1, 917, 2 },  /* 128 points also add a whole ply. */
+        { 1,  127,  1, 918, 1 },
+        { 2, -127, -1, 155, 3 },  /* 300 + 237 - 125 - 256 = 156. */
+        { 2, -127, -1, 156, 2 }
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        clear_move_hints(&hints);
+        hints.killers[4][0] = first;
+        hints.killers[4][1] = second;
+        for (int ply = 1; ply <= 4; ply++)
+            hints.replies_at_ply[ply] = &hints.continuation[BLACK_KING][ply];
+        hints.replies_at_ply[4]->score[WHITE_KNIGHT][second.to] = cases[i].last_reply;
+        hints.quiet_history[WHITE][second.from][second.to] = cases[i].main_history;
+        struct SearchStats stats = { 0 };
+        stats.root_window = 39;
+        stats.static_eval_at_ply[2] = 300;
+        struct SearchResult result;
+        int alpha = cases[i].alpha;
+        assert(negamax(&position, cases[i].depth, 4, SCOUT_NODE, alpha, alpha + 1,
+                       63, &first, NULL, &hints, &stats, &result));
+        assert(stats.nodes == (unsigned long long)cases[i].nodes);
+    }
 }
 
 static void test_capture_history_after_saved_move(void)
@@ -3072,7 +3112,7 @@ static void test_evasions_after_saved_block(void)
     assert(negamax(&position, 4, 0, PV_NODE, -2000, 2000, -1, &block,
                    NULL, &hints, &stats, &result));
     expect_same_move(result.pv[0], kf1);
-    assert(result.score == -200 && stats.nodes == 25);
+    assert(result.score == -200 && stats.nodes == 24);
 }
 
 static void test_previous_move_evasions(void)
@@ -4224,6 +4264,7 @@ int main(void)
     test_quiet_stage_reads_current_history();
     test_quiet_move_limit();
     test_reply_history_pruning();
+    test_quiet_futility();
     test_capture_history_after_saved_move();
     test_capture_history();
     test_quiescence_capture_history();
