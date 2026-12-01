@@ -1761,6 +1761,52 @@ static void test_table_mate_distance(void)
     }
 }
 
+static void test_table_on_checkmated_board(void)
+{
+    struct Position mate = position_from_fen("k7/1Q6/2K5/8/8/8/8/8", "b", "-");
+    struct SearchTable table = { 0 };
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    stats.table = &table;
+
+    /* The horizon recognizes mate. A main-search window above every
+       possible score closes before reporting mate. Neither writes a bound. */
+    assert(negamax(&mate, 0, 5, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == -31995 && table.position_count == 0);
+    assert(negamax(&mate, 3, 5, SCOUT_NODE, 31994, 31995,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == 31994 && table.position_count == 0);
+
+    assert(negamax(&mate, 3, 5, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == -31995 && result.pv_length == 0);
+    const struct TranspositionEntry *entry = find_table_entry(&table, &mate);
+    assert(entry != NULL && entry->score == -MATE_SCORE && entry->bound == BOUND_UPPER);
+    assert(entry->depth == 3 && entry->pv && entry->move.from == -1);
+    assert(entry->static_eval == NO_STATIC_EVAL);
+
+    /* The depth-two scout can reuse depth three. A depth-four scout
+       must establish the mate again and record the new search depth. */
+    assert(negamax(&mate, 2, 9, SCOUT_NODE, -1, 0, -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == -31991 && entry->depth == 3);
+    assert(negamax(&mate, 4, 9, SCOUT_NODE, -1, 0, -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == -31991 && entry->depth == 4 && entry->score == -MATE_SCORE);
+    assert(stats.nodes == 0 && result.pv_length == 0);
+
+    /* At clock 100 the table reader clips a stored mate. Main search
+       bypasses the cutoff here and rediscovers mate. A horizon scout
+       accepts the clipped upper bound, proving that it used the probe. */
+    mate.halfmove_clock = 100;
+    assert(negamax(&mate, 3, 5, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                   -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == -31995);
+    assert(negamax(&mate, 2, 9, SCOUT_NODE, -1, 0, -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == -31991);
+    assert(negamax(&mate, 0, 9, SCOUT_NODE, -1, 0, -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == -TABLE_MATE + 1 && result.pv_length == 0 && stats.nodes == 0);
+}
+
 static void test_table_move_ordering(void)
 {
     /* Both pawn captures leave equal material. A scout with beta zero
@@ -3862,6 +3908,7 @@ int main(void)
     test_reverse_futility();
     test_null_move_pruning();
     test_table_mate_distance();
+    test_table_on_checkmated_board();
     test_table_move_ordering();
     test_pv_depth_reduction();
     test_depth_after_alpha_improves();

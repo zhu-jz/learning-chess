@@ -2523,7 +2523,7 @@ static int generate_quiescence_moves(const struct Position *position, struct Mov
     return kept;
 }
 
-/* The common node entry has already checked for mate, draws and the ply limit.
+/* The common node entry has already checked for draws, the ply limit and table cutoffs.
    Reuse its move buffer to order candidates before testing king safety. */
 static int quiescence(const struct Position *position, struct Move moves[], int count,
                       int depth, int ply, int node_type, int alpha, int beta, int in_check,
@@ -2531,6 +2531,12 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
                       struct PositionHistory *history, struct MoveHints *hints,
                       struct SearchStats *stats, struct SearchResult *result)
 {
+    /* Quiescence can reuse a saved bound. When it finds mate itself,
+       it returns the score without writing a new table entry. */
+    if (in_check && count == 0) {
+        result->score = -MATE_SCORE + ply;
+        return 1;
+    }
     const struct TranspositionEntry *entry = find_table_entry(stats->table, position);
     int saved_pv = entry != NULL && entry->pv;
     result->score = -INFINITE_SCORE;
@@ -2730,9 +2736,9 @@ static int search_window(const struct Position *position, int depth, int ply, in
         }
     }
 
-    /* If the window still needs a score, report mate at its exact ply.
-       A terminal UCI root also needs an immediate result. */
-    if (checkmate || (count == 0 && ply == 0 && depth > 0)) {
+    /* A terminal UCI root has no move to report. Below the root a mated
+       board follows the usual table probe and main-search result handling. */
+    if (count == 0 && ply == 0 && depth > 0) {
         result->score = checkmate ? -MATE_SCORE + ply : 0;
         free(moves);
         return 1;
@@ -3137,10 +3143,10 @@ static int search_window(const struct Position *position, int depth, int ply, in
         }
     }
     free(quiets.candidates);
-    /* Only the full move loop can establish stalemate. Outside check,
-       quiescence has already returned its stand-pat or tactical score. */
+    /* With no legal move, main search stores the terminal score through
+       the same path as other completed searches. There is no best move. */
     if (count == 0)
-        result->score = 0;
+        result->score = in_check ? -MATE_SCORE + ply : 0;
     const struct Move *best_move = NULL;
     if (alpha > starting_alpha)
         best_move = &result->pv[0];

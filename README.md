@@ -5273,6 +5273,37 @@ ply five, an open PV window returns the mate score **−31995**. A scout
 with alpha **31994** can return **31994** before reporting mate. Both
 answers settle the question their caller asked.
 
+## Lesson 119 — What does the table remember about checkmate?
+
+Keep the position from Lesson 118. Black's king is on a8, White's queen
+is on b7 and White's king is on c6. Black is to move and has no escape.
+Suppose the search reaches this board five plies from the root. It
+returns **−31995**. If the same board turns up nine plies from the root,
+the score should be **−31991**. What number can both visits share?
+
+The transposition table measures the distance from the **saved board**.
+On this board Black is already mated, so that distance is zero and the
+stored score is **−32000**. Reading the entry adds the current ply back.
+The focused test starts with an empty table and a halfmove clock of zero.
+
+| Visit to the same board | Returned score | Table after the visit |
+| --- | ---: | --- |
+| Quiescence at ply 5 | −31995 | Empty. Quiescence returns as soon as it establishes mate. |
+| Main search at ply 5, depth 3, full window | −31995 | Stores −32000 at depth 3 as an upper bound. |
+| Scout at ply 9, depth 2, window −1 to 0 | −31991 | Reuses the depth-3 entry. |
+| Scout at ply 9, depth 4, window −1 to 0 | −31991 | Establishes mate again and records depth 4. |
+
+Every row adds **zero nodes** because Black plays no move. The stored
+depth lets us see which scout reused the result. The depth-3 entry also
+carries the principal-variation flag from the full-window visit. Its
+bound is upper because no move raised alpha. Its move and static
+evaluation fields are empty.
+
+A quiescence scout can also read a bound that main search saved. Once
+the search passes the draw and mate-distance checks, it probes the table.
+If the scout still needs to establish mate, quiescence returns the score
+directly. Main search passes it through the usual table-saving code.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
