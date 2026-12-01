@@ -5509,6 +5509,51 @@ en passant pass the reference's SEE test at thresholds of zero or lower.
 reference picker. This lesson exposes selection through `probcut`. The
 next lesson connects those candidates to the trial searches inside `go`.
 
+## Lesson 125 — Can a promising capture end a search early?
+
+Try a position where Black is one step from promoting.
+
+```text
+position fen 7k/8/8/8/8/8/3p4/4K3 w - - 0 1
+go depth 5
+```
+
+White chooses **Kxd2**. During the fifth iteration White also tries
+**Kf2** and **Kf1**, leaving the pawn on the board each time. Both replies
+give Black the chance to play **d1=Q**. Here is what the C engine and
+the reference recorded, using their internal score units.
+
+| White tries | Black tries | ProbCut target | Verified score for Black | Nodes so far |
+| --- | --- | ---: | ---: | ---: |
+| Kf2 | d1=Q | 103 | 1468 | 189 |
+| Kf1 | d1=Q | 103 | 1582 | 193 |
+
+Black is answering a scout search with four plies left. A score reaching
+beta would already let White reject that king move. ProbCut asks a harder
+question first. Its target is beta plus 170, with 53 deducted if the
+moving side is improving and 30 deducted if the opponent is worsening.
+It runs outside check, in a non-PV search with at least four plies left
+and beta inside the ordinary score range. A saved score below the target
+suppresses the trial if its depth is at least the current depth minus three.
+
+For each candidate from Lesson 124, play the move once. Search the child
+with a one-point window at the target. First use quiescence. If the score
+reaches the target, search the same child again at the original depth
+minus four. At depth four this second call reaches quiescence again and
+can use what the first call saved. At depth five the opponent gets a
+full ply to challenge the result. Each reply actually played adds a node.
+
+If both searches pass, save the move and its verified score as a lower
+bound at the original depth minus three. Return the verified score minus
+the margin to the caller. For example, in the material test, **Rxg1**
+scores 500 against a target of 500. With beta at 330, the table stores
+500 and the caller receives 330. If every trial falls short, the ordinary
+move loop continues.
+
+The UCI limit is now five so a scout below the root can reach this code.
+On the pawn position above, both engines finish with **+8 cp**, the line
+`e1d2 h8g7 d2c3 g7f6`, and **355 nodes**.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

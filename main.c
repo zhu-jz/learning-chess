@@ -51,7 +51,7 @@ static const struct Move empty_move = { -1, -1, EMPTY, -1, -1, -1 };
 enum { MAX_MOVES = 64 * 64 * 4 };
 
 /* Static NNUE scores stop at 31743. Leave room above them for mate distances. */
-enum { MATE_SCORE = 32000, INFINITE_SCORE = 32001, MAX_SEARCH_DEPTH = 4 };
+enum { MATE_SCORE = 32000, INFINITE_SCORE = 32001, MAX_SEARCH_DEPTH = 5 };
 /* Quiescence can follow checks beyond the requested depth. Bound recursion
    even when a long sequence does not repeat a position. */
 enum { MAX_SEARCH_PLY = 128 };
@@ -2584,6 +2584,91 @@ static int generate_probcut_captures(const struct Position *position, struct Mov
     return kept;
 }
 
+/* Both questions use the same child board and one-point window. Count
+   the candidate once, and pop its history entry even if verification fails. */
+static int search_probcut_capture(const struct Position *position, struct Move move,
+                                  int depth, int ply, int node_type, int target,
+                                  struct PositionHistory *history, struct MoveHints *hints,
+                                  struct SearchStats *stats, int *score)
+{
+    struct Position child = *position;
+    if (!apply_move(&child, move)
+        || !enter_search_child(position, move, &child, ply, history, hints, stats))
+        return 0;
+    int to = history_destination(move);
+    if (hints != NULL) {
+        hints->noncapture_history[ply] = NULL;
+        hints->penalize_if_refuted[ply] = 0;
+        if (position->board[move.to] == EMPTY && move.en_passant_capture_square < 0) {
+            /* A forward queen promotion can also enter this picker. */
+            hints->noncapture_history[ply] = &hints->quiet_history[position->side_to_move][move.from][to];
+            hints->penalize_if_refuted[ply] = same_move(move, hints->killers[ply][0]);
+        }
+    }
+    struct SearchResult reply;
+    int success = negamax(&child, 0, ply + 1, SCOUT_NODE, -target, 1 - target,
+                          to, NULL, history, hints, stats, &reply);
+    if (success && -reply.score >= target)
+        success = negamax(&child, depth - 4, ply + 1, opposite_scout(node_type),
+                          -target, 1 - target, to, NULL, history, hints, stats, &reply);
+    if (history != NULL)
+        history->count--;
+    if (success)
+        *score = -reply.score;
+    return success;
+}
+
+/* Try the saved capture first. If every trial falls short, best_move
+   stays empty and the caller continues its ordinary move loop. */
+static int search_probcut(const struct Position *position, int depth, int ply, int node_type,
+                          int target, const struct Move *saved, struct PositionHistory *history,
+                          struct MoveHints *hints, struct SearchStats *stats,
+                          struct Move *best_move, int *score)
+{
+    int threshold = target - stats->static_eval_at_ply[ply];
+    struct Move *moves = malloc(MAX_MOVES * sizeof(*moves));
+    if (moves == NULL)
+        return 0;
+    *best_move = empty_move;
+    for (int stage = 0; stage < 2; stage++) {
+        int count;
+        if (stage == 0) {
+            if (!probcut_table_capture(position, saved, threshold))
+                continue;
+            moves[0] = *saved;
+            count = 1;
+        } else {
+            /* The table move's search may have changed capture history. */
+            count = generate_probcut_captures(position, moves, threshold, saved, hints);
+            if (count < 0) {
+                free(moves);
+                return 0;
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            struct Move move = moves[i];
+            if (!search_probcut_capture(position, move, depth, ply, node_type, target,
+                                        history, hints, stats, score)) {
+                free(moves);
+                return 0;
+            }
+            if (*score >= target) {
+                *best_move = move;
+#ifdef TRACE_SEARCH_MOVES
+                char text[6];
+                move_to_string(move, text);
+                fprintf(stderr, "probcut %s ply %d depth %d target %d score %d nodes %llu\n",
+                        text, ply, depth, target, *score, stats->nodes);
+#endif
+                free(moves);
+                return 1;
+            }
+        }
+    }
+    free(moves);
+    return 1;
+}
+
 /* Inspect the picker on the current board with an optional table move and
    zero capture history. Use the search's internal exchange-score units. */
 static void read_probcut_command(const struct Position *position)
@@ -2931,6 +3016,8 @@ static int search_window(const struct Position *position, int depth, int ply, in
         /* The grandchildren of this visit share one pair of killers.
            The first grandchild starts with empty slots and a fresh count. */
         int grandchild = ply + 2;
+        if (ply > 0 && grandchild < MAX_SEARCH_PLY)
+            stats->move_stat_at_ply[grandchild] = 0;
         if (hints != NULL && grandchild < MAX_SEARCH_PLY) {
             hints->killers[grandchild][0] = empty_move;
             hints->killers[grandchild][1] = empty_move;
@@ -2958,9 +3045,17 @@ static int search_window(const struct Position *position, int depth, int ply, in
        matching table move can guide ordering at any saved depth. */
     if (preferred != NULL && move_index(moves, count, preferred) < 0)
         preferred = NULL;
-    if (ply > 0 && preferred == NULL && entry != NULL && entry->move.from >= 0
-        && move_index(moves, count, &entry->move) >= 0)
-        preferred = &entry->move;
+    const struct Move *table_move = NULL;
+    if (entry != NULL && entry->move.from >= 0) {
+        int index = move_index(moves, count, &entry->move);
+        /* A short table tag can match another board. Check the encoded
+           move type as well as its squares before trying the saved move. */
+        if (index >= 0 && moves[index].en_passant_capture_square == entry->move.en_passant_capture_square
+            && moves[index].rook_from == entry->move.rook_from)
+            table_move = &entry->move;
+    }
+    if (ply > 0 && preferred == NULL)
+        preferred = table_move;
     /* At the root we already have a candidate. Below it, an unchecked PV
        node without a preferred move searches one ply less. At depth one
        this enters quiescence on the same board without counting a move. */
@@ -3019,6 +3114,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
         if (depth > 0 && node_type != PV_NODE) {
             int estimate = pruning_estimate(entry, position, ply, static_eval, stats->nodes);
             int improving = static_eval > earlier_eval;
+            int opponent_worsening = ply > 0 && static_eval + stats->static_eval_at_ply[ply - 1] > 2;
             /* Razoring enters quiescence on this same board. We have
                already checked for a cycle on entry to this node. */
             if (estimate < alpha - 469 - 307 * depth * depth) {
@@ -3029,7 +3125,6 @@ static int search_window(const struct Position *position, int depth, int ply, in
             /* A high estimate can finish this scout without playing a move. */
             if (ply > 0 && !stats->pv_at_ply[ply] && depth < 8
                 && estimate >= beta && estimate < 22266) {
-                int opponent_worsening = static_eval + stats->static_eval_at_ply[ply - 1] > 2;
                 int margin = reverse_futility_margin(depth, improving, opponent_worsening,
                                                      stats->move_stat_at_ply[ply - 1], correction);
                 if (estimate - margin >= beta) {
@@ -3058,6 +3153,30 @@ static int search_window(const struct Position *position, int depth, int ply, in
                     result->score = clamp_score(null_score, -INFINITE_SCORE, -TABLEBASE_LOSS - 1);
                     free(moves);
                     return 1;
+                }
+            }
+            if (depth > 3 && abs(beta) < -TABLEBASE_LOSS) {
+                int margin = 170 - 53 * improving - 30 * opponent_worsening;
+                int target = beta + margin;
+                int skip = entry != NULL && entry->bound != BOUND_NONE && entry->depth >= depth - 3
+                    && score_from_table(entry->score, ply, position->halfmove_clock) < target;
+                if (!skip) {
+                    stats->static_eval_at_ply[ply] = static_eval;
+                    struct Move capture;
+                    int score;
+                    if (!search_probcut(position, depth, ply, node_type, target, table_move,
+                                        history, hints, stats, &capture, &score)) {
+                        free(moves);
+                        return 0;
+                    }
+                    if (capture.from >= 0) {
+                        if (stats->table != NULL)
+                            save_search_result(&probe, uncorrected_eval, score, depth - 3, ply,
+                                               BOUND_LOWER, stats->pv_at_ply[ply], &capture);
+                        result->score = score - margin;
+                        free(moves);
+                        return 1;
+                    }
                 }
             }
         }
@@ -3186,8 +3305,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
         int last = reply_value(replies, piece, to);
         int two_back = reply_value(two_plies_back, piece, to);
         int four_back = reply_value(four_plies_back, piece, to);
-        /* Below our depth-four root, every child depth is already below
-           the reference's reduced-depth limit of four for this test. */
+        /* This history test handles quiet moves at shallow child depths. */
         if (can_prune && hints != NULL && result->score > TABLEBASE_LOSS
             && is_quiet_move(position, moves[i]) && !is_in_check(&child, child.side_to_move)) {
             int history_score = 128 * (last + two_back + four_back);
@@ -3582,7 +3700,7 @@ static void read_go_command(const struct Position *position, const struct Positi
     int depth;
     if (limit == NULL || strcmp(limit, "depth") != 0 || text == NULL || extra != NULL
         || !read_number(text, &depth) || depth < 1 || depth > MAX_SEARCH_DEPTH) {
-        puts("info string Invalid go command: expected go depth 1..4");
+        printf("info string Invalid go command: expected go depth 1..%d\n", MAX_SEARCH_DEPTH);
         return;
     }
     if (find_king(position, WHITE) == -1 || find_king(position, BLACK) == -1) {

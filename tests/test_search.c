@@ -2393,6 +2393,87 @@ static void test_probcut_capture_history(void)
     free(moves);
 }
 
+static void test_probcut_verification(void)
+{
+    /* White has a rook for a queen (-400). Rxg1 leaves White a rook up
+       (+500). At beta 330 the extra 170 makes +500 exactly enough. */
+    struct Position position = position_from_fen("7k/8/8/8/8/8/8/KR4q1", "w", "-");
+    struct Move capture = legal_move_named(position, "b1g1");
+    struct Position child = position;
+    assert(apply_move(&child, capture));
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &position);
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    struct SearchResult result;
+    /* Each window puts the target at 500. Vary the two earlier evaluations
+       to exercise both margin adjustments and their combination. */
+    struct { int depth, ours_before, theirs_before, beta, nodes; } cases[] = {
+        { 4, -400,   0, 330, 1 },
+        { 4, -401,   0, 383, 1 },
+        { 4, -400, 403, 360, 1 },
+        { 4, -401, 403, 413, 1 },
+        { 5, -400,   0, 330, 2 }
+    };
+    struct TranspositionEntry *entry;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        clear_search_table(&table);
+        stats.nodes = 0;
+        stats.static_eval_at_ply[0] = cases[i].ours_before;
+        stats.static_eval_at_ply[1] = cases[i].theirs_before;
+        int beta = cases[i].beta;
+        assert(negamax(&position, cases[i].depth, 2, CUT_NODE, beta - 1, beta, -1, NULL,
+                       &history, NULL, &stats, &result));
+        assert(result.score == beta && result.pv_length == 0);
+        assert(stats.nodes == (unsigned)cases[i].nodes && history.count == 1);
+        entry = find_table_entry(&table, &position);
+        assert(entry->bound == BOUND_LOWER && entry->depth == cases[i].depth - 3);
+        assert(entry->score == 500 && entry->static_eval == -400);
+        expect_same_move(entry->move, capture);
+    }
+
+    /* A sufficiently deep saved score below target suppresses the trial.
+       At equality the trial goes ahead and saves the verified bound. */
+    for (int saved_score = 499; saved_score <= 500; saved_score++) {
+        clear_search_table(&table);
+        seed_table_entry(&position, -400, saved_score, 1, 1, BOUND_UPPER, 0, &capture);
+        stats.nodes = 0;
+        assert(negamax(&position, 4, 1, SCOUT_NODE, 329, 330, -1, NULL, &history, NULL, &stats, &result));
+        entry = find_table_entry(&table, &position);
+        if (saved_score == 499) {
+            assert(entry->depth == 4 && stats.nodes > 1);
+        } else {
+            assert(entry->depth == 1 && result.score == 330 && stats.nodes == 1);
+        }
+    }
+
+    /* With a target of +700 the ordinary horizon score of +500 ends the
+       trial immediately. The saved capture gets just one turn. */
+    clear_search_table(&table);
+    stats.static_eval_at_ply[1] = -400;
+    stats.nodes = 0;
+    int score;
+    struct Move winner;
+    assert(search_probcut(&position, 5, 1, CUT_NODE, 700, &capture, &history, NULL, &stats, &winner, &score));
+    assert(winner.from == -1 && stats.nodes == 1 && history.count == 1);
+
+    /* A quiescence upper bound of -760 for Black now passes the screen.
+       At depth five Black gets a full ply to challenge it. */
+    clear_search_table(&table);
+    seed_table_entry(&child, -500, -760, 0, 2, BOUND_UPPER, 0, NULL);
+    stats.nodes = 0;
+    assert(search_probcut(&position, 5, 1, CUT_NODE, 700, &capture, &history, NULL, &stats, &winner, &score));
+    assert(winner.from == -1 && stats.nodes > 1 && history.count == 1);
+
+    /* The capture fits in the node counter, but the verification reply
+       cannot be counted. Unwind the child on this failure as well. */
+    clear_search_table(&table);
+    seed_table_entry(&child, -500, -760, 0, 2, BOUND_UPPER, 0, NULL);
+    stats.nodes = ULLONG_MAX - 1;
+    assert(!search_probcut(&position, 5, 1, CUT_NODE, 700, &capture, &history, NULL, &stats, &winner, &score));
+    assert(history.count == 1 && stats.nodes == ULLONG_MAX);
+}
+
 static void test_promotion_stages(void)
 {
     /* White can advance on c8 or take the rook on b8. Both queen
@@ -4088,6 +4169,7 @@ int main(void)
     test_scout_mate_distance();
     test_capture_ordering();
     test_probcut_capture_history();
+    test_probcut_verification();
     test_promotion_stages();
     test_deferred_captures();
     test_main_capture_stages();

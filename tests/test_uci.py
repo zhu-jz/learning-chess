@@ -1290,6 +1290,18 @@ class UciTests(unittest.TestCase):
         self.send("quit\n")
         self.expect_exit()
 
+    def test_depth_five_probcut_on_a_promotion(self):
+        # After two alternative king moves, Black can promote on d1.
+        # Both reference trials cut off, and White chooses Kxd2.
+        self.send("position fen 7k/8/8/8/8/8/3p4/4K3 w - - 0 1\ngo depth 5\n")
+        for depth in range(1, 5):
+            self.read_search_info(depth)
+        self.assertEqual(self.read_search_info(5, seldepth=5),
+                         ("cp", 8, 355, ["e1d2", "h8g7", "d2c3", "g7f6"]))
+        self.expect("bestmove e1d2")
+        self.send("quit\n")
+        self.expect_exit()
+
     def test_start_position_search_and_preservation(self):
         for depth, score, best, nodes in [(1, 87, "e2e4", 35), (2, 87, "e2e4", 56),
                                           (3, 175, "e2e4", 78), (4, 267, "e2e4", 150)]:
@@ -1817,10 +1829,10 @@ class UciTests(unittest.TestCase):
     def test_go_validation_and_counter_preservation(self):
         self.send("position fen " + SAMPLE_FEN + "\n")
         for command in ["go", "go infinite", "go movetime 100", "go depth", "go depth 0",
-                        "go depth 5", "go depth -1", "go depth 1x", "go depth 1 extra",
+                        "go depth 6", "go depth -1", "go depth 1x", "go depth 1 extra",
                         "go depth 2147483648"]:
             self.send(command + "\n")
-            self.expect("info string Invalid go command: expected go depth 1..4")
+            self.expect("info string Invalid go command: expected go depth 1..5")
             self.expect_position(SAMPLE_POSITION)
         for pieces in [{}, {"a1": "K"}, {"a8": "k"},
                        {"a1": "K", "h1": "K", "a8": "k"}]:
