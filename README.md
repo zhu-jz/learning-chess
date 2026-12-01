@@ -5726,6 +5726,59 @@ All 60 results match on best move, score, principal variation, and nodes.
 .\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --max-depth 5 --strict
 ```
 
+## Lesson 130 — What does the sixth iteration search?
+
+```text
+ucinewgame
+position startpos
+go depth 6
+```
+
+At depth five, White chooses **e4** and the node count reaches 600.
+The sixth iteration reuses the table entries and move histories from the
+first five. Both engines again choose **e4**, this time with **+83 cp**
+and the line `e2e4 d7d5 e4d5 e7e5 d5e6 c8e6`. They play the same
+841 moves in the same order across the six iterations.
+
+One branch shows what the extra depth buys. After **1.e4 f5**, White
+tries **2.exf5** in a ProbCut search with five plies remaining. The
+target is 259 in internal score units. Quiescence returns 464 at node
+766, enough to justify verification. ProbCut verifies at the remaining
+depth minus four. Here that leaves one full ply for Black, who plays
+**2…d5**. White's verified score is 482 at node 767, so the cutoff holds.
+With four plies remaining, the same calculation would send verification
+straight to quiescence. The C engine already had both paths from Lesson 125.
+
+The requested root depth and the remaining depth at an interior node are
+different quantities. Across these twelve sixth iterations, the greatest
+remaining depth observed below the reference root was five. Singular
+verification requires at least six there, plus a qualifying move from
+the transposition table. The deep-check extension requires more than
+eight plies remaining. Neither extension ran in these searches.
+
+| Position | Depth-six best move | Score for side to move | Nodes in each engine |
+| --- | --- | ---: | ---: |
+| Starting position | `e2e4` | +83 cp | 841 |
+| King's knight opening | `b8c6` | −65 cp | 1673 |
+| King's Gambit | `e5f4` | +108 cp | 1317 |
+| Knight repetition | `e2e4` | +83 cp | 841 |
+| Castling rights (Kiwipete) | `e2a6` | +74 cp | 763 |
+| Queen recapture | `d1e1` | +249 cp | 2169 |
+| En passant | `e5d6` | +752 cp | 198 |
+| Promotion | `c7c8r` | Mate in 2 | 81 |
+| Check evasion | `b5e8` | −9 cp | 296 |
+| Queen mate in two | `e6f7` | Mate in 2 | 349 |
+| Pawn ending | `a1a2` | −299 cp | 645 |
+| Fifty-move boundary | `a1a2` | 0 cp | 6 |
+
+Run the comparison below for the best move, score, full principal
+variation, and node count. Each position and depth starts a fresh
+single-worker search. All **72 of 72** results match.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --max-depth 6 --strict
+```
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
