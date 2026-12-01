@@ -5463,6 +5463,52 @@ checks which board occupies the slot afterward. The Lesson 122 and 123
 engines both report four nodes at depth one on this board. Inspecting the slot
 exposes a difference the final UCI report alone cannot show.
 
+## Lesson 124 — Which captures qualify for a ProbCut trial?
+
+White can take the rook on d5 with either the c4 pawn or the d1 rook.
+Try the new teaching command on this board. Its argument is the minimum
+gain required by static exchange evaluation (SEE), in the reference
+engine's internal units.
+
+```text
+position fen 3q3k/8/8/3r4/2P5/8/8/K2R4 w - - 0 1
+probcut 1276
+info string probcut c4d5 d1d5
+probcut 1276 d1d5
+info string probcut d1d5 c4d5
+probcut 1277
+info string probcut
+```
+
+Both captures pass at exactly 1276, the rook's exchange value. Raising
+the threshold by one removes both. The optional second argument supplies
+a legal move as if it came from the transposition table. In the second
+query, that puts the rook capture first. The command uses zero capture
+history so the example is repeatable.
+
+ProbCut asks whether a promising capture can beat beta by a margin.
+The reference subtracts the current corrected static evaluation from
+that higher target to get the SEE threshold. For example, a target of
+300 and an evaluation of 220 ask for an exchange gain of at least 80.
+Passing SEE earns the move a trial search.
+
+The picker works in two stages. First, a legal table move goes first
+if it takes an enemy piece and passes SEE. Then the engine orders the
+capture-stage moves by victim value and capture history, skips the table
+move, and keeps the legal moves that pass the same threshold. Ordering
+happens before filtering because the swaps can change the order of ties.
+
+Promotions show why the two stages have different jobs. With a white
+pawn on a7 and a black rook on b8, the generated list can contain both
+`a7b8q` and `a7a8q` at threshold zero. A saved `a7b8n` takes the rook
+and goes first. A saved `a7a8q` takes nothing, so it misses the first
+stage and the second stage skips it as the table move. Promotions and
+en passant pass the reference's SEE test at thresholds of zero or lower.
+
+`tests/compare_probcut.py` compares the ordered lists directly with the
+reference picker. This lesson exposes selection through `probcut`. The
+next lesson connects those candidates to the trial searches inside `go`.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

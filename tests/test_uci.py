@@ -1275,6 +1275,21 @@ class UciTests(unittest.TestCase):
         self.send("quit\n")
         self.expect_exit()
 
+    def test_probcut_candidates(self):
+        self.send("position fen 1r5k/P7/8/8/8/8/8/K7 w - - 0 1\n")
+        for args, moves in [("0", " a7b8q a7a8q"), ("0 a7b8q", " a7b8q a7a8q"),
+                            ("0 a7b8n", " a7b8n a7b8q a7a8q"), ("0 a7a8q", " a7b8q"),
+                            ("0 a1a2", " a7b8q a7a8q"), ("1 a7b8n", "")]:
+            self.send(f"probcut {args}\n")
+            self.expect("info string probcut" + moves)
+        for args in ["", "-", "3x", "2147483648", "0 a1a8", "0 a7b8q extra"]:
+            self.send(f"probcut {args}\n")
+            self.expect("info string Expected probcut followed by a threshold and an optional legal move")
+        self.send("position fen 4k3/8/8/8/8/8/8/Q2qK3 w - - 0 1\nprobcut 0 a1d1\n")
+        self.expect("info string probcut")  # In check, search goes directly to evasions.
+        self.send("quit\n")
+        self.expect_exit()
+
     def test_start_position_search_and_preservation(self):
         for depth, score, best, nodes in [(1, 87, "e2e4", 35), (2, 87, "e2e4", 56),
                                           (3, 175, "e2e4", 78), (4, 267, "e2e4", 150)]:

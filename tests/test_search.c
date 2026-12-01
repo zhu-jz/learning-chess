@@ -2372,6 +2372,27 @@ static void test_capture_ordering(void)
     expect_same_move(moves[1], pawn);
 }
 
+static void test_probcut_capture_history(void)
+{
+    struct Position position = position_from_fen("3q3k/8/8/3r4/2P5/8/8/K2R4", "w", "-");
+    struct Move pawn = legal_move_named(position, "c4d5");
+    struct Move rook = legal_move_named(position, "d1d5");
+    struct Move *moves = malloc(MAX_MOVES * sizeof(*moves));
+    assert(moves != NULL);
+    clear_move_hints(&hints);
+    /* Both moves take the same victim and pass at equality. The pawn wins
+       the initial tie. A history bonus moves the rook to the front. */
+    assert(generate_probcut_captures(&position, moves, 1276, NULL, &hints) == 2);
+    expect_same_move(moves[0], pawn);
+    expect_same_move(moves[1], rook);
+    update_capture_history(&hints, &position, rook, 64);
+    assert(generate_probcut_captures(&position, moves, 1276, NULL, &hints) == 2);
+    expect_same_move(moves[0], rook);
+    expect_same_move(moves[1], pawn);
+    assert(generate_probcut_captures(&position, moves, 1277, NULL, &hints) == 0);
+    free(moves);
+}
+
 static void test_promotion_stages(void)
 {
     /* White can advance on c8 or take the rook on b8. Both queen
@@ -4066,6 +4087,7 @@ int main(void)
     test_mate_distance_pruning();
     test_scout_mate_distance();
     test_capture_ordering();
+    test_probcut_capture_history();
     test_promotion_stages();
     test_deferred_captures();
     test_main_capture_stages();

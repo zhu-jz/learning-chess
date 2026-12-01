@@ -1496,23 +1496,30 @@ static int exchange_reaches(const struct Position *position, struct Move move, i
     }
 }
 
+static int read_exchange_threshold(const char *text, int *threshold)
+{
+    if (text == NULL)
+        return 0;
+    char *end;
+    errno = 0;
+    long number = strtol(text, &end, 10);
+    if (end == text || *end != '\0' || errno == ERANGE || number < INT_MIN || number > INT_MAX)
+        return 0;
+    *threshold = (int)number;
+    return 1;
+}
+
 static void read_see_test_command(const struct Position *position)
 {
     char *text = strtok(NULL, " \t\r");
     char *number = strtok(NULL, " \t\r");
     struct Move move;
-    if (number != NULL && strtok(NULL, " \t\r") == NULL
+    int threshold;
+    if (read_exchange_threshold(number, &threshold) && strtok(NULL, " \t\r") == NULL
         && find_legal_move(position, text, &move)
         && (position->board[move.to] != EMPTY || move.en_passant_capture_square != -1)) {
-        char *end;
-        errno = 0;
-        long threshold = strtol(number, &end, 10);
-        if (end != number && *end == '\0' && errno != ERANGE
-            && threshold >= INT_MIN && threshold <= INT_MAX) {
-            printf("info string see_test %s\n", exchange_reaches(position, move, (int)threshold)
-                ? "yes" : "no");
-            return;
-        }
+        printf("info string see_test %s\n", exchange_reaches(position, move, threshold) ? "yes" : "no");
+        return;
     }
     puts("info string Expected see_test followed by a legal capture and an integer threshold");
 }
@@ -2545,6 +2552,71 @@ static int order_captures_first(const struct Position *position, struct Move mov
     for (int i = 0; i < captures; i++)
         pick_tactical_move(position, moves, i, captures, 0, hints, NULL);
     return captures;
+}
+
+/* The caller has checked the saved move against the legal moves on this
+   board. To go first in ProbCut it must take a piece and pass SEE. */
+static int probcut_table_capture(const struct Position *position, const struct Move *saved, int threshold)
+{
+    return saved != NULL
+        && (position->board[saved->to] != EMPTY || saved->en_passant_capture_square >= 0)
+        && exchange_reaches(position, *saved, threshold);
+}
+
+/* Generate the rest after the table move has had its turn. ProbCut runs
+   outside check. All capture-stage moves participate in the ordering,
+   including those that will fail the threshold or expose their king. */
+static int generate_probcut_captures(const struct Position *position, struct Move moves[], int threshold,
+                                     const struct Move *saved, const struct MoveHints *hints)
+{
+    int count = collect_moves(position, moves, 0);
+    if (count < 0)
+        return count;
+    int captures = order_captures_first(position, moves, count, hints);
+    int kept = 0;
+    for (int i = 0; i < captures; i++) {
+        struct Move move = moves[i];
+        if (saved != NULL && same_move(move, *saved))
+            continue;
+        if (exchange_reaches(position, move, threshold) && move_keeps_king_safe(position, move))
+            moves[kept++] = move;
+    }
+    return kept;
+}
+
+/* Inspect the picker on the current board with an optional table move and
+   zero capture history. Use the search's internal exchange-score units. */
+static void read_probcut_command(const struct Position *position)
+{
+    char *number = strtok(NULL, " \t\r");
+    char *name = strtok(NULL, " \t\r");
+    int threshold;
+    struct Move table_move;
+    const struct Move *saved = NULL;
+    if (!read_exchange_threshold(number, &threshold) || strtok(NULL, " \t\r") != NULL
+        || (name != NULL && !find_legal_move(position, name, &table_move))) {
+        puts("info string Expected probcut followed by a threshold and an optional legal move");
+        return;
+    }
+    if (name != NULL)
+        saved = &table_move;
+    if (find_king(position, WHITE) < 0 || find_king(position, BLACK) < 0) {
+        puts("info string Cannot generate moves: expected exactly one king of each color");
+        return;
+    }
+    printf("info string probcut");
+    if (!is_in_check(position, position->side_to_move)) {
+        if (probcut_table_capture(position, saved, threshold))
+            printf(" %s", name);
+        struct Move moves[MAX_MOVES];
+        int count = generate_probcut_captures(position, moves, threshold, saved, NULL);
+        for (int i = 0; i < count; i++) {
+            char text[6];
+            move_to_string(moves[i], text);
+            printf(" %s", text);
+        }
+    }
+    putchar('\n');
 }
 
 /* Keep the complete quiet list for scoring after the early moves return.
@@ -3743,6 +3815,8 @@ int main(void)
             read_see_command(&position);
         } else if (strcmp(command, "see_test") == 0) {
             read_see_test_command(&position);
+        } else if (strcmp(command, "probcut") == 0) {
+            read_probcut_command(&position);
         } else if (strcmp(command, "go") == 0) {
             read_go_command(&position, &history, corrections, &table);
         } else if (strcmp(command, "quit") == 0) {
