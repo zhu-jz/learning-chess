@@ -2085,8 +2085,8 @@ static void test_mate_distance_pruning(void)
     result = search_at_horizon(position, 5, -INFINITE_SCORE, -MATE_SCORE + 5, 0, &stats);
     assert(stats.nodes == 0 && result.pv_length == 0);
 
-    /* Actual terminal results, rule draws, and the hard cap take precedence
-       over a mate bound. Use a window that would otherwise close immediately. */
+    /* With the clock at 100, a rule draw returns before the mate bound.
+       A mated side cannot claim that draw, so its window closes at alpha. */
     char *boards[] = { "k7/1Q6/2K5/8/8/8/8/8", "k7/8/1QK5/8/8/8/8/8",
                        "7k/8/8/8/8/8/8/K2Q4" };
     for (int i = 0; i < 3; i++) {
@@ -2096,8 +2096,16 @@ static void test_mate_distance_pruning(void)
         stats.deepest_pv_ply = 0;
         success = negamax(&position, 1, 5, PV_NODE, MATE_SCORE - 6, INFINITE_SCORE,
                           -1, NULL, NULL, NULL, &stats, &result);
-        assert(success && result.score == (i == 0 ? -MATE_SCORE + 5 : -1));
+        assert(success && result.score == (i == 0 ? MATE_SCORE - 6 : -1));
         assert(stats.nodes == 0 && result.pv_length == 0);
+        if (i == 0) {
+            success = negamax(&position, 1, 5, SCOUT_NODE, MATE_SCORE - 6, MATE_SCORE - 5,
+                              -1, NULL, NULL, NULL, &stats, &result);
+            assert(success && result.score == MATE_SCORE - 6 && result.pv_length == 0);
+            success = negamax(&position, 1, 5, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
+                              -1, NULL, NULL, NULL, &stats, &result);
+            assert(success && result.score == -MATE_SCORE + 5 && result.pv_length == 0);
+        }
     }
     set_start_position(&position);
     stats.nodes = 0;
@@ -2105,6 +2113,43 @@ static void test_mate_distance_pruning(void)
     success = negamax(&position, 1, MAX_SEARCH_PLY, PV_NODE, MATE_SCORE - MAX_SEARCH_PLY - 1,
                       INFINITE_SCORE, -1, NULL, NULL, NULL, &stats, &result);
     assert(success && result.score == 0 && stats.nodes == 0 && result.pv_length == 0);
+}
+
+static void test_scout_mate_distance(void)
+{
+    /* Black has exactly one escape, ...Kg8. Check when the scout must
+       play it and when mate distance alone can answer the caller. */
+    struct Position position = position_from_fen("7k/2p5/5K2/8/8/8/8/7R", "b", "-");
+    int ply = 5;
+    int lowest = -MATE_SCORE + ply;
+    int highest = MATE_SCORE - ply - 1;
+    struct {
+        int alpha;
+        int score;
+        unsigned long long nodes;
+    } cases[] = {
+        { lowest - 1,  lowest,      0 },
+        { lowest,      -400,        3 },
+        { highest - 1, -400,        1 },
+        { highest,     highest,     0 },
+        { highest + 2, highest + 2, 0 }
+    };
+    int types[] = { SCOUT_NODE, CUT_NODE };
+    for (int i = 0; i < 2; i++) {
+        for (int j = 0; j < 5; j++) {
+            struct SearchStats stats = { 0 };
+            struct SearchResult result;
+            clear_move_hints(&hints);
+            int alpha = cases[j].alpha;
+            assert(negamax(&position, 1, ply, types[i], alpha, alpha + 1,
+                           -1, NULL, NULL, &hints, &stats, &result));
+            assert(result.score == cases[j].score && stats.nodes == cases[j].nodes);
+            if (stats.nodes == 0)
+                assert(result.pv_length == 0);
+            else
+                expect_move(result, "h8g8");
+        }
+    }
 }
 
 static void test_capture_ordering(void)
@@ -3821,6 +3866,7 @@ int main(void)
     test_pv_depth_reduction();
     test_depth_after_alpha_improves();
     test_mate_distance_pruning();
+    test_scout_mate_distance();
     test_capture_ordering();
     test_promotion_stages();
     test_deferred_captures();

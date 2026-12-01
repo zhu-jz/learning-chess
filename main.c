@@ -2696,17 +2696,11 @@ static int search_window(const struct Position *position, int depth, int ply, in
         return 0;
     }
 
-    /* Checkmate ends the search even at the horizon. A terminal UCI root
-       also needs an immediate result because it has no move to report. */
-    if (count == 0 && (in_check || (ply == 0 && depth > 0))) {
-        result->score = in_check ? -MATE_SCORE + ply : 0;
-        free(moves);
-        return 1;
-    }
-    /* Fifty moves by each side means 100 plies without a pawn move or
-       capture. Repetition can also draw a branch. Checkmate above takes
-       precedence; like the reference, the root still searches for a move. */
-    if (ply > 0 && (position->halfmove_clock >= 100 || is_repetition(position, history))) {
+    int checkmate = count == 0 && in_check;
+    /* A checked side can draw by the fifty-move rule only if it has an
+       escape. The root still needs to choose a move. */
+    if (ply > 0 && !checkmate
+        && (position->halfmove_clock >= 100 || is_repetition(position, history))) {
         /* Main search breaks ties between draws using the node count.
            At the horizon and throughout quiescence a draw scores zero. */
         result->score = depth > 0 ? draw_estimate(stats->nodes) : 0;
@@ -2714,22 +2708,34 @@ static int search_window(const struct Position *position, int depth, int ply, in
         return 1;
     }
 
-    if (depth > 0 && ply > 0) {
+    if (depth > 0 && !(ply == 0 && node_type == PV_NODE)) {
         /* The worst possible mate is being mated here. The best is mating
            on our next move. Both scores use distance from the root. */
         int lowest_score = -MATE_SCORE + ply;
         int highest_score = MATE_SCORE - ply - 1;
-        if (alpha < lowest_score)
-            alpha = lowest_score;
-        if (beta > highest_score)
-            beta = highest_score;
-        /* No score can improve the caller's choice inside this window.
-           Return a bound with an empty PV, not a newly discovered mate. */
-        if (alpha >= beta) {
-            result->score = alpha;
+        /* A scout only asks whether the score exceeds alpha. Its beta is
+           alpha + 1, so alpha below the lowest score settles the question. */
+        int below_range = node_type == PV_NODE ? beta <= lowest_score : alpha < lowest_score;
+        if (below_range || alpha >= highest_score) {
+            result->score = below_range ? lowest_score : alpha;
             free(moves);
             return 1;
         }
+        /* A PV window can overlap either end of the possible scores. */
+        if (node_type == PV_NODE) {
+            if (alpha < lowest_score)
+                alpha = lowest_score;
+            if (beta > highest_score)
+                beta = highest_score;
+        }
+    }
+
+    /* If the window still needs a score, report mate at its exact ply.
+       A terminal UCI root also needs an immediate result. */
+    if (checkmate || (count == 0 && ply == 0 && depth > 0)) {
+        result->score = checkmate ? -MATE_SCORE + ply : 0;
+        free(moves);
+        return 1;
     }
 
     const struct TranspositionEntry *entry = find_table_entry(stats->table, position);

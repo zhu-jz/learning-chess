@@ -5236,6 +5236,43 @@ the stopping rule calls the evaluator, which gives **+1144** internal
 units with zero optimism. Both engines give these results when tested
 directly at the boundary.
 
+## Lesson 118 — Can mate distance answer a scout without playing a move?
+
+At ply five the lowest possible score is **−31995**. That is what the
+side to move scores if it is already checkmated. The highest possible
+score is **31994**, for delivering mate on the next move. Both numbers
+use the distance from the root. The main search tests these bounds below
+the root while it still has at least one ply to search.
+
+A principal-variation (PV) search can start with a wide window. It keeps
+the part that overlaps the possible scores. A scout asks a narrower
+question, “Can this move score above alpha?” Its beta is exactly
+`alpha + 1`. If alpha is below −31995, even the worst possible score
+answers yes. If alpha is at least 31994, even the best possible score
+answers no. Inside those limits the scout still has work to do.
+
+Take the position from Lesson 117, where Black's only escape is **...Kg8**.
+Start the main search at ply five with one ply remaining. These are the
+scout results with NNUE and an empty search table in both engines.
+
+| Alpha | Beta | Returned score | Nodes added |
+| ---: | ---: | ---: | ---: |
+| −31996 | −31995 | −31995 | 0 |
+| −31995 | −31994 | −893 | 3 |
+| 31993 | 31994 | −893 | 1 |
+| 31994 | 31995 | 31994 | 0 |
+| 31996 | 31997 | 31996 | 0 |
+
+The last row shows why the returned number needs context. Black cannot
+score above 31994, so the caller can safely use 31996 as an upper bound.
+No move was played and the principal variation is empty.
+
+This ordering also matters on a checkmated board. Put Black's king on
+a8, White's queen on b7 and White's king on c6. With Black to move at
+ply five, an open PV window returns the mate score **−31995**. A scout
+with alpha **31994** can return **31994** before reporting mate. Both
+answers settle the question their caller asked.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
