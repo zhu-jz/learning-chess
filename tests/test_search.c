@@ -2190,6 +2190,35 @@ static void test_pv_depth_reduction(void)
     assert(result.score == 0 && result.pv_length == 0 && stats.nodes == 0);
 }
 
+static void test_cut_node_depth_without_table_move(void)
+{
+    /* Ka2 is the only legal move and reaches the fifty-move draw. The
+       table records the depth we used, whichever move ordering we chose. */
+    struct Position position = position_from_fen("8/7p/8/8/8/8/2k5/K7", "w", "-");
+    position.halfmove_clock = 99;
+    struct Move ka2 = legal_move_named(position, "a1a2");
+    struct {
+        int node_type, depth, has_move, expected_depth;
+    } cases[] = {
+        { CUT_NODE,   7, 0, 7 },
+        { CUT_NODE,   8, 0, 7 },
+        { CUT_NODE,   8, 1, 8 },
+        { SCOUT_NODE, 8, 0, 8 }
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct SearchStats stats = { 0 };
+        struct SearchResult result;
+        stats.table = &table;
+        clear_search_table(&table);
+        if (cases[i].has_move)
+            seed_table_entry(&position, -100, 0, EVAL_ONLY_DEPTH, 0, BOUND_NONE, 0, &ka2);
+        assert(negamax(&position, cases[i].depth, 1, cases[i].node_type, 100, 101,
+                       -1, NULL, NULL, NULL, &stats, &result));
+        assert(stats.nodes == 1);
+        assert(find_table_entry(&table, &position)->depth == cases[i].expected_depth);
+    }
+}
+
 static void test_promotion_averages(void)
 {
     struct Position position = position_from_fen("7k/4P3/8/8/8/8/8/7K", "w", "-");
@@ -3217,6 +3246,19 @@ static void test_reply_history_pruning(void)
     assert(negamax(&position, 1, 4, SCOUT_NODE, 1000, 1001,
                    35, NULL, NULL, &hints, &stats, &result));
     assert(stats.nodes > 2);
+
+    /* After a pass the latest row contributes -1. The row two plies
+       back still counts. Its single point lets Nc3 survive pruning. */
+    position = position_from_fen("7k/8/8/8/8/8/8/KN6", "w", "-");
+    position.halfmove_clock = 99;
+    hints.replies_at_ply[1]->score[WHITE_KNIGHT][second.to] = 0;
+    for (int older = 0; older <= 1; older++) {
+        hints.replies_at_ply[3]->score[WHITE_KNIGHT][second.to] = older;
+        stats.nodes = 0;
+        assert(negamax(&position, 1, 4, SCOUT_NODE, 450, 451,
+                       NULL_MOVE_TO, NULL, NULL, &hints, &stats, &result));
+        assert(stats.nodes == (older == 0 ? 1U : 2U));
+    }
 
     /* Qxd5 fails first. Skip Kb1 by history, try Ka2, then cut off on
        Qb1. Of the two king moves only Ka2 earns a quiet-history penalty. */
@@ -4700,6 +4742,7 @@ int main(void)
     test_table_on_checkmated_board();
     test_table_move_ordering();
     test_pv_depth_reduction();
+    test_cut_node_depth_without_table_move();
     test_depth_after_alpha_improves();
     test_mate_distance_pruning();
     test_scout_mate_distance();

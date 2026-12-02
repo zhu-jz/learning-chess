@@ -6235,6 +6235,53 @@ test now compares all **135** searched moves in order, including the ply
 of each visit. The Advance Caro-Kann also joins the standard comparison
 set at every public depth.
 
+## Lesson 142 — What does the search remember after a pass?
+
+In the Sicilian Najdorf, Black's fifth move, **5…a6**, leaves White
+several ways to develop. Try this position with a fresh search history.
+
+```text
+ucinewgame
+position startpos moves e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6
+go depth 8
+```
+
+At depth seven, both engines chose **6.Be2** at +90 cp in 1,953
+nodes. Two search decisions explain why their eighth iterations used to
+disagree.
+
+The first comes after Black tries a hypothetical pass. White considers
+moving the rook from a1 to d1. To decide whether a quiet move is worth
+searching, the engine looks up how well it has worked after the moves
+one, two, and four plies back. The pass contributes the default value
+of −1. The two older moves contribute 13 and 0. Their sum is 12, so
+White tries the rook move at node 4,006. The old code treated all three
+rows as missing and skipped the move.
+
+The second decision comes after a search extension. Black has one
+especially strong move, `d6d5`, and searching it brings White to a
+**cut node** with eight plies left. Here the search expects one move
+to reach beta, the score that would let it stop. The transposition table
+has no move to try first. After testing promising captures with ProbCut,
+the engine reduces the remaining depth from eight to seven. A node in
+check keeps its depth.
+
+| Depth-eight search | Best move | Score | Nodes |
+| --- | --- | ---: | ---: |
+| Before this lesson | `c1e3` | +61 cp | 4,979 |
+| With the older history after a pass | `f1e2` | +50 cp | 8,759 |
+| With both rules, matching the reference | `f1e2` | +50 cp | 8,230 |
+
+The middle search already had the reference's entire principal variation.
+The node count revealed the second difference. With both rules, the engines
+play the same 8,230 moves in the same order and at the same ply. The
+Najdorf joins the standard comparison at each depth from one through eight.
+
+For a preview of depth nine, we raised only `MAX_SEARCH_DEPTH` in a
+test build. All 14 positions matched on best move, score, full principal
+variation, and node count. The starting position took 5,771 nodes and
+the Najdorf took 16,829. The public engine accepts depths one through eight.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
@@ -6273,7 +6320,7 @@ After compiling, run:
 ```
 
 With the reference engine in `minifish-reference-2026-11-05`, run the
-104 fixed-depth comparisons and return a failing exit status on any difference.
+112 fixed-depth comparisons and return a failing exit status on any difference.
 
 ```powershell
 .\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --strict

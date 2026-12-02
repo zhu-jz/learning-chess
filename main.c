@@ -3283,6 +3283,10 @@ static int search_window(const struct Position *position, int depth, int ply, in
                     }
                 }
             }
+            /* At a cut node we expect one move to reach beta. If the
+               table suggests no move, spend one ply less looking for it. */
+            if (node_type == CUT_NODE && depth >= 8 && (entry == NULL || entry->move.from < 0))
+                depth--;
         }
     } else if (main_search)
         stats->static_eval_at_ply[ply] = static_eval;
@@ -3334,7 +3338,9 @@ static int search_window(const struct Position *position, int depth, int ply, in
     struct ReplyHistory *replies = NULL;
     struct ReplyHistory *two_plies_back = NULL;
     struct ReplyHistory *four_plies_back = NULL;
-    if (hints != NULL && previous_to >= 0) {
+    if (hints != NULL) {
+        /* A pass leaves its own row empty. Moves played before it still
+           contribute to the history of this reply. */
         replies = hints->replies_at_ply[ply];
         if (ply >= 2)
             two_plies_back = hints->replies_at_ply[ply - 1];
