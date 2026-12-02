@@ -6161,6 +6161,37 @@ in the same order**, choose `e5f4`, and report **+80 cp**. All 12 positions
 match at depth eight in the test build, bringing the total through depth
 eight to **96 of 96**. The public UCI limit is seven.
 
+## Lesson 140 — What does the eighth iteration change?
+
+The regular UCI engine now accepts depths one through eight. Start a
+fresh game and ask for eight plies from the opening position.
+
+```text
+ucinewgame
+position startpos
+go depth 8
+```
+
+Watch White's second move in the last two reports.
+
+```text
+info depth 7 seldepth 7 score cp 43 nodes 1439 pv e2e4 d7d5 e4d5 d8d5 d2d4 g8f6
+info depth 8 seldepth 8 score cp 32 nodes 2410 pv e2e4 d7d5 e4e5 c8f5 d2d4 e7e6 h2h4 g8e7
+bestmove e2e4
+```
+
+Both iterations choose **1.e4** and expect **1…d5**. At depth seven,
+White's line continues with **2.exd5**, capturing the pawn. At depth
+eight, White advances past it with **2.e5**. The score falls from +43
+to +32 centipawns. The eighth iteration adds **971 nodes** to the 1439
+already visited.
+
+The standard regression now compares all 12 positions at each of the
+eight public depths. Each comparison starts both engines fresh. All
+**96 of 96** agree on the best move, score type and value, full principal
+variation, and cumulative node count. The UCI test also checks all eight
+starting-position reports in order, including each selective depth.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
@@ -6199,7 +6230,7 @@ After compiling, run:
 ```
 
 With the reference engine in `minifish-reference-2026-11-05`, run the
-84 fixed-depth comparisons and return a failing exit status on any difference.
+96 fixed-depth comparisons and return a failing exit status on any difference.
 
 ```powershell
 .\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --strict
