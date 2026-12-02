@@ -5914,6 +5914,49 @@ above. The complete search still differs. It chooses `e5f4` in 3404
 nodes, while the reference chooses it in 2459. The public UCI depth
 limit is six.
 
+## Lesson 134 — When can the alternatives finish the search?
+
+In the depth-seven King's Gambit search, Black has a saved queen move,
+`d8h4`. Before playing it, both engines search the other moves for two
+plies. At node 1489, that search returns **348**. Two thresholds tell us
+what Black can do with this score.
+
+| Threshold | Value | What reaching it tells us |
+| --- | ---: | --- |
+| Verification target | 257 | An alternative did well enough to deny the queen move an extension. |
+| Beta of the original search | 245 | The caller already has enough evidence to reject this branch. |
+
+The alternatives reached both thresholds. Black returns **348** immediately.
+The score is already from Black's perspective because verification started
+on the same board with Black to move. The engine counts the work spent
+searching the alternatives and skips the full search of `d8h4`.
+
+Both comparisons include equality. If the alternatives fall short of the
+verification target, the saved move still earns its extension, even when
+the alternatives reached beta. If they reach the target but fall short
+of beta, the caller still needs a score from the regular move search.
+The shortcut also requires a score strictly inside the tablebase win and
+loss boundaries.
+
+The focused rook-ending test gives Kb1 a target of zero and sets beta
+to −2. The alternatives return zero after two nodes. The search returns
+that zero, leaves the saved entry for the original board intact, and
+never visits the child after Kb1.
+
+In the experimental depth-seven build, the full King's Gambit result
+now agrees with the reference. Both engines report **+89 cp** after
+**2459 nodes** and give the same line of play.
+
+```text
+e5f4 d1f3 b8c6 b1c3 g8f6 f3f4
+```
+
+At depth seven, 11 of the 12 standard positions now match on best move,
+score, principal variation and nodes. In the queen-recapture position
+the move and line agree, but the scores differ and the C engine visits
+3438 nodes to the reference's 3208. The public UCI limit is six, with
+all 72 comparisons through that depth matching exactly.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

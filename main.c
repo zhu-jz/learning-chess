@@ -2995,6 +2995,15 @@ static int singular_extension(int target, int alternatives, int node_type, int e
     return 2;
 }
 
+static int alternatives_can_cut_off(int score, int target, int beta)
+{
+    /* Below the verification target the saved move earns an extension,
+       even when an alternative reached beta. Only ordinary scores can
+       justify a cutoff from this shallower search. */
+    return score >= target && score >= beta
+        && score > TABLEBASE_LOSS && score < -TABLEBASE_LOSS;
+}
+
 /* Scores belong to the side to move. Alpha is the threshold to improve;
    beta is the threshold where the caller can reject this branch.
    Both searches enter here for terminal checks and a fresh legal move list. */
@@ -3473,6 +3482,20 @@ static int search_window(const struct Position *position, int depth, int ply, in
                 free(quiets.candidates);
                 free(moves);
                 return 0;
+            }
+            if (alternatives_can_cut_off(reply.score, target, beta)) {
+#ifdef TRACE_SEARCH_MOVES
+                char name[6];
+                move_to_string(*table_move, name);
+                fprintf(stderr, "singular-cutoff %s ply %d target %d beta %d score %d nodes %llu\n",
+                        name, ply, target, beta, reply.score, stats->nodes);
+#endif
+                /* Verification stayed on this board, so its score already
+                   belongs to the side to move. */
+                result->score = reply.score;
+                free(quiets.candidates);
+                free(moves);
+                return 1;
             }
             extension = singular_extension(target, reply.score, node_type, earlier_extensions,
                                            is_quiet_move(position, moves[i]));

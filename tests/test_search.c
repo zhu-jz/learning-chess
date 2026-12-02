@@ -2759,6 +2759,41 @@ static void test_multiple_singular_extensions(void)
     }
 }
 
+static void test_singular_verification_cutoff(void)
+{
+    /* Both thresholds are inclusive. Tablebase and mate scores are outside
+       the range where a shallow verification may finish the search. */
+    assert(alternatives_can_cut_off(0, 0, 0));
+    assert(!alternatives_can_cut_off(0, 1, -2));
+    assert(!alternatives_can_cut_off(0, -2, 1));
+    assert(!alternatives_can_cut_off(TABLEBASE_LOSS, TABLEBASE_LOSS, TABLEBASE_LOSS));
+    assert(!alternatives_can_cut_off(-TABLEBASE_LOSS, 0, 0));
+    assert(alternatives_can_cut_off(-TABLEBASE_LOSS - 1, 0, 0));
+
+    /* The alternatives to Kb1 reach zero. With beta at -2 the caller
+       gets zero back after verification, before the engine plays Kb1. */
+    struct Position position = position_from_fen("7k/7r/8/8/8/8/R7/K7", "w", "-");
+    position.halfmove_clock = 98;
+    struct Move saved = legal_move_named(position, "a1b1");
+    struct Position child = position;
+    assert(apply_move(&child, saved));
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &position);
+    clear_move_hints(&hints);
+    clear_search_table(&table);
+    seed_table_entry(&position, 0, 18, 3, 1, BOUND_LOWER, 0, &saved);
+    struct SearchStats stats = { 0 };
+    stats.root_depth = 7;
+    stats.table = &table;
+    struct SearchResult result;
+    assert(negamax(&position, 6, 1, PV_NODE, -50, -2, -1, NULL, &history, &hints, &stats, &result));
+    assert(result.score == 0 && result.pv_length == 0 && stats.nodes == 2);
+    assert(history.count == 1 && stats.excluded_at_ply[1] == NULL);
+    struct TranspositionEntry *entry = find_table_entry(&table, &position);
+    assert(entry != NULL && entry->depth == 3 && entry->score == 18);
+    assert(find_table_entry(&table, &child) == NULL);
+}
+
 static void test_promotion_stages(void)
 {
     /* White can advance on c8 or take the rook on b8. Both queen
@@ -4536,6 +4571,7 @@ int main(void)
     test_singular_search_target();
     test_single_singular_extension();
     test_multiple_singular_extensions();
+    test_singular_verification_cutoff();
     test_promotion_stages();
     test_deferred_captures();
     test_main_capture_stages();
