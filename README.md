@@ -5957,6 +5957,41 @@ the move and line agree, but the scores differ and the C engine visits
 3438 nodes to the reference's 3208. The public UCI limit is six, with
 all 72 comparisons through that depth matching exactly.
 
+## Lesson 135 — When does a saved move get a shorter search?
+
+In the queen-recapture position, White's queen on e1 can take the pawn
+on e6. During the depth-seven iteration the table recommends this capture
+with a saved score of **501**. The search has six plies left and a window
+from **551 to 552**. All three numbers are in internal search units.
+
+First White searches the alternatives to `e1e6`. They return **477**,
+exactly their verification target. The capture earns no extra ply, and
+477 falls short of the 552 needed to end the search. White will still
+try the capture. How much depth should Black get to answer it?
+
+Now look back at the **saved score**. The engine applies the first
+matching row after verification has ruled out an extension and a cutoff.
+
+| Condition | Change to the saved move's child depth |
+| --- | --- |
+| Saved score reaches or exceeds beta | Subtract two plies |
+| Saved score is at or below alpha | Subtract one ply |
+| This is a cut node, where the search expects a move to reach beta | Subtract one ply |
+| Otherwise | Use the usual depth |
+
+Here 501 is below alpha (551), so White plays `e1e6` and gives Black
+**four plies** instead of the usual five. The change applies to this
+move alone. The focused rook-ending test checks the depth saved for
+the child at both edges of the window and checks that the parent still
+records six plies.
+
+The experimental depth-seven search now matches the reference in all
+12 standard positions on best move, score, principal variation and node
+count. In the queen-recapture position, both engines report **+806 cp**
+after **3208 nodes** and give the line `d1e1 h8g7 e1e6`. The public
+UCI command accepts depths one through six, with all 72 comparisons
+matching exactly.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

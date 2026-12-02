@@ -3499,6 +3499,15 @@ static int search_window(const struct Position *position, int depth, int ply, in
             }
             extension = singular_extension(target, reply.score, node_type, earlier_extensions,
                                            is_quiet_move(position, moves[i]));
+            if (extension == 0) {
+                /* An alternative reached the target. Use the saved move's
+                   own score to decide how deeply to search that move. */
+                int saved_score = score_from_table(entry->score, ply, position->halfmove_clock);
+                if (saved_score >= beta)
+                    extension = -2;
+                else if (saved_score <= alpha || node_type == CUT_NODE)
+                    extension = -1;
+            }
             child_depth += extension;
 #ifdef TRACE_SEARCH_MOVES
             char name[6];
