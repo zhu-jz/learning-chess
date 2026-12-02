@@ -6313,6 +6313,43 @@ score type and value, full principal variation, and cumulative node count.
 The UCI test also checks every starting-position report in order, including
 its selective depth.
 
+## Lesson 144 — Which rules does depth ten exercise?
+
+```text
+ucinewgame
+position startpos
+go depth 10
+```
+
+White still plays **1.e4**, but the tenth iteration now expects **1…e5**.
+Both engines report **+45 cp** and **11,413 nodes**. The line continues
+**2.d4 d5 3.dxe5 dxe4 4.Qxd8+ Kxd8**.
+
+The requested depth starts the iteration. Each call also has a local
+depth, the number of plies it plans to search from its own position.
+An extension gives a move more plies and a reduction gives it fewer.
+Two branches in the reference show how the local depth affects play.
+
+* At an unchecked cut node with at least eight plies left and no move
+  in the transposition table, search one ply less. From the starting
+  position the reference took this branch three times during iteration
+  nine and fourteen times during iteration ten.
+* A checking move can earn an extra ply when the local depth exceeds
+  eight. From the starting position this branch ran twice in iteration
+  nine and zero times in iteration ten. From the castling-rights fixture
+  it ran 31 times in iteration ten.
+
+The deepest local depth on entry to a search call in the tenth iteration
+was 12 across the 14 test positions, reached in the King's Gambit. A
+remaining difference to study is null-move verification. At local depth
+14 or greater the reference can follow a successful hypothetical pass
+with a second search from the original position to verify the cutoff.
+The C engine currently tries the pass only below 14.
+
+The existing search rules reproduced all 14 depth-ten results in a test
+build. The public engine now accepts depths one through ten, and the
+regular comparison runs every position at each of those depths.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
@@ -6351,7 +6388,7 @@ After compiling, run:
 ```
 
 With the reference engine in `minifish-reference-2026-11-05`, run the
-126 fixed-depth comparisons and return a failing exit status on any difference.
+140 fixed-depth comparisons and return a failing exit status on any difference.
 
 ```powershell
 .\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --strict

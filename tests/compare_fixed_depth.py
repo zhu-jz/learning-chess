@@ -76,7 +76,7 @@ def search(command, position, depth, options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engine", type=Path)
-    parser.add_argument("--max-depth", type=int, choices=range(1, 10), default=9,
+    parser.add_argument("--max-depth", type=int, choices=range(1, 11), default=10,
                         help="last depth to compare (default %(default)s)")
     parser.add_argument("--strict", action="store_true", help="fail if any pair differs")
     args = parser.parse_args()
