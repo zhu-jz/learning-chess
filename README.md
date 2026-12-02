@@ -4500,7 +4500,7 @@ case. An exact pair requires the same best move, score type and value,
 principal variation, and reported node count.
 
 ```powershell
-.\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe
+.\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --max-depth 4
 ```
 
 Each differing cell names the fields that disagree. Add `--strict` to
@@ -5992,6 +5992,38 @@ after **3208 nodes** and give the line `d1e1 h8g7 e1e6`. The public
 UCI command accepts depths one through six, with all 72 comparisons
 matching exactly.
 
+## Lesson 136 — What does the seventh iteration tell us?
+
+The public engine now accepts `go depth 7`. Try it from the starting
+position with a fresh search history.
+
+```text
+ucinewgame
+position startpos
+go depth 7
+```
+
+The engine reports each completed iteration. Compare its last two lines
+of search information.
+
+```text
+info depth 6 seldepth 6 score cp 83 nodes 841 pv e2e4 d7d5 e4d5 e7e5 d5e6 c8e6
+info depth 7 seldepth 7 score cp 43 nodes 1439 pv e2e4 d7d5 e4d5 d8d5 d2d4 g8f6
+bestmove e2e4
+```
+
+Both iterations choose **1.e4**. They agree through **1…d5 2.exd5**,
+then the seventh iteration expects Black to recapture with the queen.
+White's score falls from +83 to +43 centipawns. The node counter covers
+the whole search, so the seventh iteration adds **598 nodes** to the 841
+already visited.
+
+The standard comparison now runs all 12 positions at each depth from one
+through seven by default. Each pair starts fresh, with one reference
+worker and a 1 MiB hash table. All **84 of 84** pairs agree on best move,
+score type and value, full principal variation, and reported node count.
+The UCI test also checks all seven starting-position reports in order.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
@@ -6027,6 +6059,13 @@ After compiling, run:
 
 ```powershell
 .\.venv\Scripts\python.exe tests\test_uci.py build\learning-chess.exe
+```
+
+With the reference engine in `minifish-reference-2026-11-05`, run the
+84 fixed-depth comparisons and return a failing exit status on any difference.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --strict
 ```
 
 On other systems, use `python3 tests/test_uci.py build/learning-chess`.
