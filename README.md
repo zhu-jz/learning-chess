@@ -5874,6 +5874,46 @@ results match. Later lessons will cover the reference's larger extensions
 for much weaker alternatives and its responses when an alternative
 reaches the target.
 
+## Lesson 133 — When does a move earn two or three extra plies?
+
+Start with the King's Gambit, **1.e4 e5 2.f4**. During its depth-seven
+search the reference examines two White replies on different branches.
+Each time, it has six plies left and a move saved in the transposition
+table. It searches the alternatives for two plies, as in Lesson 132.
+These are the scores the reference returns, in internal search units.
+
+| Saved move | Target | Alternatives return | Gap | Extra plies | Depth after playing the move |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `e4d5` (pawn captures on d5) | −201 | −246 | 45 | 2 | 7 |
+| `g2g3` (pawn advances to g3) | 2150 | −228 | 2378 | 3 | 8 |
+
+Subtract the alternatives' score from the target. A positive gap earns
+one ply. At a scout node, a gap **greater than 32** earns two plies.
+A quiet move with a gap **greater than 200** earns three. A capture or
+promotion can earn at most two, and a principal-variation node can earn
+at most one. Equality matters. A quiet move with a gap of exactly 200
+gets two plies.
+
+There are two depths to keep track of. With six plies left, playing
+`g2g3` would normally leave five for Black. Its three extra plies give
+Black **eight**. The search also raises the depth of the current node
+from six to seven, so a later White candidate starts with six plies
+for Black before any further adjustments. This second increase happens
+only for a double or triple extension when the current depth is below 12.
+
+The engine counts how many earlier moves on this line earned at least
+two extra plies. A triple counts once. With ten such moves already on
+the line, one more is allowed. With eleven, a verified move can earn only
+one ply. When search returns to try a sibling, it starts with the count
+from their common parent.
+
+The focused rook-ending test checks gaps of 32, 33, 200 and 201, the
+path limit, and both depths saved in the table. In a depth-seven test
+build, the C engine gives both King's Gambit moves the extensions shown
+above. The complete search still differs. It chooses `e5f4` in 3404
+nodes, while the reference chooses it in 2459. The public UCI depth
+limit is six.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

@@ -133,6 +133,7 @@ struct SearchStats {
     struct SearchTable *table;
     struct CorrectionHistory *corrections; /* One history for each side to move. */
     int pv_at_ply[MAX_SEARCH_PLY + 1];
+    int multiple_extensions_at_ply[MAX_SEARCH_PLY + 1];
     int table_hit_at_ply[MAX_SEARCH_PLY]; /* Most recent probe, including same-ply verification. */
     const struct Move *excluded_at_ply[MAX_SEARCH_PLY]; /* A verification search skips this move here. */
     int move_stat_at_ply[MAX_SEARCH_PLY]; /* History score of the move played here. */
@@ -2980,6 +2981,20 @@ static int singular_search_target(const struct TranspositionEntry *entry, const 
     return 1;
 }
 
+/* Count earlier moves that earned two or three plies. Each used one
+   allowance, regardless of how many extra plies the move received. */
+static int singular_extension(int target, int alternatives, int node_type, int earlier_extensions, int quiet)
+{
+    int gap = target - alternatives;
+    if (gap <= 0)
+        return 0;
+    if (node_type == PV_NODE || earlier_extensions > 10 || gap <= 32)
+        return 1;
+    if (quiet && gap > 200)
+        return 3;
+    return 2;
+}
+
 /* Scores belong to the side to move. Alpha is the threshold to improve;
    beta is the threshold where the caller can reject this branch.
    Both searches enter here for terminal checks and a fresh legal move list. */
@@ -3070,8 +3085,10 @@ static int search_window(const struct Position *position, int depth, int ply, in
     const struct TranspositionEntry *entry = probe.saved.occupied ? &probe.saved : NULL;
     stats->table_hit_at_ply[ply] = entry != NULL;
     int main_search = depth > 0;
+    int earlier_extensions = ply > 0 ? stats->multiple_extensions_at_ply[ply - 1] : 0;
     stats->in_check_at_ply[ply] = in_check;
     if (main_search) {
+        stats->multiple_extensions_at_ply[ply] = earlier_extensions;
         if (hints != NULL && previous_to < 0)
             hints->replies_at_ply[ply] = NULL;
         if (ply == 0 || stats->root_window == 0)
@@ -3440,6 +3457,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
                 continue;
             }
         }
+        int extension = 0;
         int target;
         if (table_move != NULL && same_move(moves[i], *table_move)
             && singular_search_target(entry, position, depth, ply, node_type, stats, &target)) {
@@ -3456,15 +3474,23 @@ static int search_window(const struct Position *position, int depth, int ply, in
                 free(moves);
                 return 0;
             }
-            if (reply.score < target)
-                child_depth++;
+            extension = singular_extension(target, reply.score, node_type, earlier_extensions,
+                                           is_quiet_move(position, moves[i]));
+            child_depth += extension;
 #ifdef TRACE_SEARCH_MOVES
             char name[6];
             move_to_string(*table_move, name);
-            fprintf(stderr, "singular %s ply %d depth %d verify %d target %d alternatives %d child %d nodes %llu\n",
-                    name, ply, depth, verification_depth, target, reply.score, child_depth, stats->nodes);
+            fprintf(stderr, "singular %s ply %d depth %d verify %d target %d alternatives %d extension %d child %d nodes %llu\n",
+                    name, ply, depth, verification_depth, target, reply.score, extension, child_depth, stats->nodes);
 #endif
+            /* The saved child already has its depth. Give later moves at
+               this node one more ply, including when ordering the quiets. */
+            if (extension >= 2 && depth < 12) {
+                depth++;
+                picker_depth = depth;
+            }
         }
+        stats->multiple_extensions_at_ply[ply] = earlier_extensions + (extension >= 2);
         /* The child needs the history score of the move that reached it.
            Missing continuation rows represent the frames before the root. */
         int last = reply_value(replies, piece, to);

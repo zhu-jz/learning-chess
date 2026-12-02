@@ -2708,6 +2708,57 @@ static void test_single_singular_extension(void)
     assert(stats.excluded_at_ply[1] == NULL && history.count == 1);
 }
 
+static void test_multiple_singular_extensions(void)
+{
+    /* A PV move can earn only one ply. A capture or promotion can earn two. */
+    assert(singular_extension(201, 0, PV_NODE, 0, 1) == 1);
+    assert(singular_extension(201, 0, SCOUT_NODE, 0, 0) == 2);
+
+    /* In the same rook ending as Lesson 132, verification returns zero.
+       At a scout with a PV-marked entry the target is saved_score - 4 * depth. */
+    struct Position position = position_from_fen("7k/7r/8/8/8/8/R7/K7", "w", "-");
+    position.halfmove_clock = 98;
+    struct Move saved = legal_move_named(position, "a1b1");
+    struct Position child = position;
+    assert(apply_move(&child, saved));
+    struct Move reply = legal_move_named(child, "h8g8");
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &position);
+    struct {
+        int depth, target, earlier, beta;
+        int child_depth, parent_depth, final_count;
+    } cases[] = {
+        { 6,  32,  0, -2,  6,  6,  0 },
+        { 6,  33,  0, -2,  7,  7,  1 },
+        { 6, 200,  0, -2,  7,  7,  1 },
+        { 6, 201, 10, -2,  8,  7, 11 },  /* The eleventh is allowed. */
+        { 6, 201, 11, -2,  6,  6, 11 },
+        {12, 201,  0, -2, 14, 12,  1 },  /* Only the child grows. */
+        { 6, 201, 10, 40,  8,  7, 10 },  /* Later siblings inherit ten again. */
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        int depth = cases[i].depth;
+        int beta = cases[i].beta;
+        int score = cases[i].target + 4 * depth;
+        clear_move_hints(&hints);
+        clear_search_table(&table);
+        seed_table_entry(&position, 0, score, depth - 3, 1, BOUND_LOWER, 1, &saved);
+        seed_table_entry(&child, 0, 0, EVAL_ONLY_DEPTH, 2, BOUND_NONE, 0, &reply);
+        struct SearchStats stats = { 0 };
+        stats.root_depth = 13;
+        stats.table = &table;
+        stats.multiple_extensions_at_ply[0] = cases[i].earlier;
+        struct SearchResult result;
+        assert(negamax(&position, depth, 1, SCOUT_NODE, beta - 1, beta, NULL_MOVE_TO,
+                       NULL, &history, &hints, &stats, &result));
+        struct TranspositionEntry *child_entry = find_table_entry(&table, &child);
+        struct TranspositionEntry *parent_entry = find_table_entry(&table, &position);
+        assert(child_entry != NULL && child_entry->depth == cases[i].child_depth);
+        assert(parent_entry != NULL && parent_entry->depth == cases[i].parent_depth);
+        assert(stats.multiple_extensions_at_ply[1] == cases[i].final_count);
+    }
+}
+
 static void test_promotion_stages(void)
 {
     /* White can advance on c8 or take the rook on b8. Both queen
@@ -4484,6 +4535,7 @@ int main(void)
     test_excluded_move_search();
     test_singular_search_target();
     test_single_singular_extension();
+    test_multiple_singular_extensions();
     test_promotion_stages();
     test_deferred_captures();
     test_main_capture_stages();
