@@ -6061,6 +6061,61 @@ In the full rook-ending search both engines choose `a2b2` at depth ten,
 score the position at 0 cp, and visit 360 nodes. The public UCI limit
 is seven. All 84 standard comparisons through that depth match.
 
+## Lesson 138 — Does depth eight still match?
+
+At depth eight, all twelve positions produce the same best move, score
+and principal variation in both engines. Eleven also have the same node
+count. Each search starts in a fresh process, with one reference worker
+and a 1 MiB hash table.
+
+| Position | Best move | C nodes | Reference nodes |
+| --- | --- | ---: | ---: |
+| Starting position | `e2e4` | 2410 | 2410 |
+| King's knight opening | `b8c6` | 2217 | 2217 |
+| King's Gambit | `e5f4` | 5116 | 5129 |
+| Knight repetition | `e2e4` | 2410 | 2410 |
+| Castling rights | `e2a6` | 4809 | 4809 |
+| Queen recapture | `d1e1` | 4783 | 4783 |
+| En passant | `e5d6` | 947 | 947 |
+| Promotion | `c7c8r` | 105 | 105 |
+| Check evasion | `b5e8` | 989 | 989 |
+| Queen mate in two | `e6f7` | 427 | 427 |
+| Pawn ending | `a1a2` | 2268 | 2268 |
+| Fifty-move boundary | `a1a2` | 8 | 8 |
+
+In the King's Gambit, after **1.e4 e5 2.f4**, both engines give Black
++80 cp and the line `e5f4 g1f3 d7d5 e4d5 g8f6 d1e2 f8e7`. The first
+difference in moves searched comes on a side line after **2…a6 3.Nc3**.
+The engines play the same first 3894 moves during the search. At node
+3895 the reference tries **3…Bc5**, while C has already returned to the
+root and tries **2…b6**.
+
+Why does the bishop get a turn? At this node the move picker sorts quiet
+moves whose ordering score reaches **−12000**. Its main history entry
+for `f8c5` is −91 in the reference and −92 in C. One unit of main history
+is worth 128 ordering points. The bishop scores **−11904** in the
+reference and **−12032** in C. It enters the sorted part of the reference
+list and becomes candidate eight. C considers `h7h6` eighth and reaches
+the quiet-move limit before it gets to the bishop. This explains the first
+different visit. Finding which earlier history update produced that one
+unit is the next question.
+
+To repeat the comparison, use the build directory from the instructions
+below. This PowerShell command compiles a separate test executable from a
+copy of the source in memory. The public executable accepts depths 1–7.
+
+```powershell
+$env:Path = 'C:\msys64\ucrt64\bin;' + $env:Path
+$source = Get-Content -Raw main.c
+$source.Replace('MAX_SEARCH_DEPTH = 7', 'MAX_SEARCH_DEPTH = 8') |
+    gcc -std=c11 -Wall -Wextra -Wpedantic -O0 -g -x c - -o build\lesson138-depth8.exe -lm
+.\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\lesson138-depth8.exe --max-depth 8 --strict
+```
+
+The expected result for this lesson is **95 of 96** exact comparisons.
+The King's Gambit shows `N` at depth eight, and strict mode returns exit
+code 1. The standard depth-seven comparison passes all 84 cases.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

@@ -48,6 +48,8 @@ def search(command, position, depth, options):
             report = None
             for line in engine.stdout:
                 fields = line.split()
+                if line.startswith("info string Invalid go command"):
+                    raise ValueError(f"Engine rejected depth {depth}: {line.strip()}")
                 if fields[:3] == ["info", "depth", str(depth)] and "pv" in fields:
                     score = fields.index("score") + 1
                     evaluation = (fields[score], int(fields[score + 1]))
@@ -72,8 +74,8 @@ def search(command, position, depth, options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engine", type=Path)
-    parser.add_argument("--max-depth", type=int, choices=range(1, 8), default=7,
-                        help="last depth to compare (default 7)")
+    parser.add_argument("--max-depth", type=int, choices=range(1, 9), default=7,
+                        help="last depth to compare (default 7, depth 8 needs the lesson 138 test build)")
     parser.add_argument("--strict", action="store_true", help="fail if any pair differs")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
