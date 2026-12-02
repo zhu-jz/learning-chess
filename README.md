@@ -6024,6 +6024,43 @@ worker and a 1 MiB hash table. All **84 of 84** pairs agree on best move,
 score type and value, full principal variation, and reported node count.
 The UCI test also checks all seven starting-position reports in order.
 
+## Lesson 137 — When does giving check earn another ply?
+
+Put White's king on a1, its rook on a2, and Black's king on h8. The
+halfmove clock is 98. White can play **Ra8+**, forcing Black to answer
+the check. The nearby fifty-move draw keeps this example small.
+
+```text
+position fen 7k/8/8/8/8/8/R7/K7 w - - 98 1
+```
+
+In a depth-ten test build, the reference and the C engine both reach
+the following decisions. The remaining depth when the picker reaches
+Ra8+ can be lower than the iteration depth because earlier moves can
+change the depth given to their siblings.
+
+| Iteration | Plies left when White tries Ra8+ | Usual child depth | Child depth after the check |
+| ---: | ---: | ---: | ---: |
+| 9 | 8 | 7 | 7 |
+| 10 | 9 | 8 | 9 |
+
+The test uses the depth left **before playing the move**. With more than
+eight plies left, giving check adds one ply, provided the current ply is
+below twice the iteration depth. If the move comes late in the move
+order, its reduced scout search starts from this adjusted child depth.
+
+What if the table recommends Ra8+? A shallow entry can put it first in
+the move order, and the check can still earn a ply. If the entry qualifies
+for singular verification, that search decides the depth. In the focused
+test, White has nine plies left. With a saved lower bound of zero, the
+alternatives reach their target and Ra8+ gives Black seven plies. With a
+saved lower bound of 300, the alternatives fall short and Black gets nine.
+Neither result receives another ply for check.
+
+In the full rook-ending search both engines choose `a2b2` at depth ten,
+score the position at 0 cp, and visit 360 nodes. The public UCI limit
+is seven. All 84 standard comparisons through that depth match.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

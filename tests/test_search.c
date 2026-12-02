@@ -578,9 +578,14 @@ static void test_late_move_scout(void)
 {
     /* At depth four the usual child depth is three. A narrow window and
        a late move can leave one ply. A favorable adjustment can also add one. */
-    assert(late_scout_depth(4, 6, 1, 1, 40, 0, 0) == 1);
-    assert(late_scout_depth(4, 6, 1, 40, 40, 0, 0) == 2);
-    assert(late_scout_depth(4, 6, 1, 40, 40, -3072, 0) == 4);
+    assert(late_scout_depth(4, 3, 6, 1, 1, 40, 0, 0) == 1);
+    assert(late_scout_depth(4, 3, 6, 1, 40, 40, 0, 0) == 2);
+    assert(late_scout_depth(4, 3, 6, 1, 40, 40, -3072, 0) == 4);
+    /* A later check at depth nine starts its scout from nine plies.
+       Its upper limit is one more than that extended child depth. */
+    assert(late_scout_depth(9, 8, 6, 1, 40, 40, 0, 0) == 6);
+    assert(late_scout_depth(9, 9, 6, 1, 40, 40, 0, 0) == 7);
+    assert(late_scout_depth(9, 9, 6, 1, 40, 40, -6144, 0) == 10);
     /* With a best score of 100 and two plies planned, the strict
        thresholds for changing the retry depth are 102 and 146. */
     assert(late_retry_depth(2, 101, 100) == 1);
@@ -2833,6 +2838,48 @@ static void test_shorter_saved_move_search(void)
     }
 }
 
+static void test_deep_check_extension(void)
+{
+    /* Ra8+ checks the king on h8. Ra3 leaves it alone. Set the clock
+       to 98 so that a full-depth visit needs very few actual moves. */
+    struct Position position = position_from_fen("7k/8/8/8/8/8/R7/K7", "w", "-");
+    position.halfmove_clock = 98;
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &position);
+    struct {
+        const char *move;
+        int depth, ply, saved_depth, saved_score, child_depth;
+    } cases[] = {
+        { "a2a8", 8,  1, EVAL_ONLY_DEPTH, 0, 7 },
+        { "a2a8", 9,  1, EVAL_ONLY_DEPTH, 0, 9 },
+        { "a2a3", 9,  1, EVAL_ONLY_DEPTH, 0, 8 },
+        { "a2a8", 9, 19, EVAL_ONLY_DEPTH, 0, 9 },
+        { "a2a8", 9, 20, EVAL_ONLY_DEPTH, 0, 8 }, /* Twice the root depth. */
+        { "a2a8", 9,  1, 6,   0, 7 }, /* Singular verification shortens the search. */
+        { "a2a8", 9,  1, 6, 300, 9 }, /* Singular verification earns one ply. */
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        int ply = cases[i].ply;
+        struct Move move = legal_move_named(position, cases[i].move);
+        struct Position child = position;
+        assert(apply_move(&child, move));
+        struct Move reply = legal_move_named(child, "h8g7");
+        clear_move_hints(&hints);
+        clear_search_table(&table);
+        enum ScoreBound bound = cases[i].saved_depth == EVAL_ONLY_DEPTH ? BOUND_NONE : BOUND_LOWER;
+        seed_table_entry(&position, 0, cases[i].saved_score, cases[i].saved_depth, ply, bound, 0, &move);
+        seed_table_entry(&child, 0, 0, EVAL_ONLY_DEPTH, ply + 1, BOUND_NONE, 0, &reply);
+        struct SearchStats stats = { 0 };
+        stats.root_depth = 10;
+        stats.table = &table;
+        struct SearchResult result;
+        assert(negamax(&position, cases[i].depth, ply, PV_NODE, 100, 101,
+                       -1, NULL, &history, &hints, &stats, &result));
+        struct TranspositionEntry *entry = find_table_entry(&table, &child);
+        assert(entry != NULL && entry->depth == cases[i].child_depth);
+    }
+}
+
 static void test_promotion_stages(void)
 {
     /* White can advance on c8 or take the rook on b8. Both queen
@@ -4612,6 +4659,7 @@ int main(void)
     test_multiple_singular_extensions();
     test_singular_verification_cutoff();
     test_shorter_saved_move_search();
+    test_deep_check_extension();
     test_promotion_stages();
     test_deferred_captures();
     test_main_capture_stages();

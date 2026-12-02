@@ -2007,14 +2007,14 @@ static int base_move_reduction(int depth, int move_number, int improving, int wi
     return reduction;
 }
 
-static int late_scout_depth(int depth, int move_number, int improving, int window,
+static int late_scout_depth(int depth, int child_depth, int move_number, int improving, int window,
                             int root_window, int adjustment, int move_stat)
 {
     int reduction = base_move_reduction(depth, move_number, improving, window, root_window);
     reduction += adjustment;
     int divisor = depth > 7 && depth < 19 ? 15000 : 10500;
     reduction -= (move_stat / divisor) * 1024;
-    return clamp_score(depth - 1 - reduction / 1024, 1, depth);
+    return clamp_score(child_depth - reduction / 1024, 1, child_depth + 1);
 }
 
 /* A large improvement earns an extra ply. A small one can make the
@@ -3397,8 +3397,8 @@ static int search_window(const struct Position *position, int depth, int ply, in
         }
         int piece = position->board[moves[i].from];
         int to = history_destination(moves[i]);
+        int gives_check = is_in_check(&child, child.side_to_move);
         if (can_prune && result->score > TABLEBASE_LOSS) {
-            int gives_check = is_in_check(&child, child.side_to_move);
             int victim = position->board[moves[i].to];
             int reduction = base_move_reduction(depth, move_number, static_eval > earlier_eval,
                                                 beta - alpha, stats->root_window);
@@ -3521,6 +3521,10 @@ static int search_window(const struct Position *position, int depth, int ply, in
                 depth++;
                 picker_depth = depth;
             }
+        } else if (gives_check && depth > 8 && ply < 2 * stats->root_depth) {
+            /* Give the defender one more ply. A move that went through
+               singular verification already has its child depth. */
+            child_depth++;
         }
         stats->multiple_extensions_at_ply[ply] = earlier_extensions + (extension >= 2);
         /* The child needs the history score of the move that reached it.
@@ -3566,7 +3570,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
                     move_adjustment -= 2048;
                 if (stats->cutoffs_at_ply[ply + 1] > 3)
                     move_adjustment += 1024;
-                scout_depth = late_scout_depth(depth, move_number, static_eval > earlier_eval,
+                scout_depth = late_scout_depth(depth, child_depth, move_number, static_eval > earlier_eval,
                                                beta - alpha, stats->root_window, move_adjustment,
                                                stats->move_stat_at_ply[ply]);
                 scout_type = CUT_NODE;
