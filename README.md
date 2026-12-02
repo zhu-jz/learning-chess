@@ -6192,6 +6192,49 @@ eight public depths. Each comparison starts both engines fresh. All
 variation, and cumulative node count. The UCI test also checks all eight
 starting-position reports in order, including each selective depth.
 
+## Lesson 141 — Which move goes first on a root retry?
+
+In the Advance Caro-Kann after **1.e4 c6 2.d4 d5 3.e5 Bf5**, White can
+develop the bishop with **4.Be2** or challenge the center with **4.c4**.
+Try the position with a fresh search history.
+
+```text
+ucinewgame
+position startpos moves e2e4 c7c6 d2d4 d7d5 e4e5 c8f5
+go depth 2
+```
+
+The first iteration finishes at node 80. Its leading moves are `f1e2`
+at 327, `c2c4` at 314, and `c2c3` at 307 in internal score units.
+The bishop starts the next iteration. Watch what happens to the pawn
+moves when the search stops early.
+
+| Depth-two attempt | Window | First move | Returned score | Cumulative nodes |
+| --- | --- | --- | ---: | ---: |
+| Initial search | 197 to 239 | `f1e2` | 295 | 83 |
+| First retry | 197 to 316 | `c2c4` | 327 | 95 |
+| Second retry | 197 to 355 | `f1e2` | 327 | 135 |
+
+The bishop's 295 reaches beta, so the first attempt ends. White updates
+the bishop's score to 295. Neither pawn was searched in that attempt, so
+their scores stay at 314 and 307. That puts **c4 first at node 84**.
+The retry later reaches Be2 and gives it 327, bringing it back to the
+front. Both engines finish with `bestmove f1e2` at **+157 cp**.
+
+The engine now keeps one record per legal root move. After each attempt
+it ranks the moves by their current scores. If two scores tie, the score
+from the previous completed depth breaks the tie. If both tie, the moves
+keep their order. The first move of an attempt always receives its search
+score. A later move earns a ranking score by improving alpha. If it fails
+to improve alpha, it receives the lowest ranking score. A move the attempt
+never reached keeps its entry. The leading move's running average sets
+the window at the start of the next depth.
+
+The old retry started with Be2 again and finished in 127 nodes. The trace
+test now compares all **135** searched moves in order, including the ply
+of each visit. The Advance Caro-Kann also joins the standard comparison
+set at every public depth.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
@@ -6230,7 +6273,7 @@ After compiling, run:
 ```
 
 With the reference engine in `minifish-reference-2026-11-05`, run the
-96 fixed-depth comparisons and return a failing exit status on any difference.
+104 fixed-depth comparisons and return a failing exit status on any difference.
 
 ```powershell
 .\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --strict

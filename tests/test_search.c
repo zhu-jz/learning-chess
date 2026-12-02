@@ -14,6 +14,7 @@
 /* Tests reset the worker before each independent search experiment. */
 static struct MoveHints hints;
 static struct SearchTable table;
+static struct RootMove root_moves[MAX_MOVES];
 
 /* Fixtures can save immediately. A recursive visit keeps its probe until
    the search finishes. */
@@ -660,8 +661,8 @@ static void test_first_root_cutoff(void)
 
     /* With equal quiet scores, Qb1 wins the generation-order tie. An
        explicit preference for Ke5 still puts that stalemate ahead of Qb1. */
-    struct Move queen_move;
-    assert(first_root_move(&root, &queen_move));
+    assert(prepare_root_moves(&root, root_moves) > 0);
+    struct Move queen_move = root_moves[0].move;
     expect_same_move(queen_move, moves[6]);
     for (int trial = 0; trial < 2; trial++) {
         const struct Move *preferred = trial == 0 ? NULL : &moves[0];
@@ -684,9 +685,8 @@ static void test_first_root_cutoff(void)
 
 static void expect_first_root_move(struct Position position, const char *name)
 {
-    struct Move first;
-    assert(first_root_move(&position, &first));
-    expect_same_move(first, legal_move_named(position, name));
+    assert(prepare_root_moves(&position, root_moves) > 0);
+    expect_same_move(root_moves[0].move, legal_move_named(position, name));
 }
 
 static void test_root_generation_order(void)
@@ -707,6 +707,22 @@ static void test_root_generation_order(void)
     /* Capturing the checking pawn en passant is a legal evasion. */
     position = position_from_fen("7k/8/8/3pP3/4K3/8/8/8", "w", "d6");
     expect_first_root_move(position, "e5d6");
+}
+
+static void test_root_ranking_ties(void)
+{
+    struct Position position;
+    set_start_position(&position);
+    struct RootMove roots[] = {
+        { legal_move_named(position, "a2a3"), 10,  9, 0 },
+        { legal_move_named(position, "b2b3"), 10, 12, 0 },
+        { legal_move_named(position, "c2c3"), 10, 12, 0 },
+        { legal_move_named(position, "d2d3"), 11,  0, 0 },
+    };
+    rank_root_moves(roots, 4);
+    const char *expected[] = { "d2d3", "b2b3", "c2c3", "a2a3" };
+    for (int i = 0; i < 4; i++)
+        expect_same_move(roots[i].move, legal_move_named(position, expected[i]));
 }
 
 static void expect_queen_scout_nodes(struct Position *position, int ply, struct PositionHistory *history,
@@ -2180,15 +2196,28 @@ static void test_promotion_averages(void)
     struct SearchStats stats = { 0 };
     struct SearchResult result;
     struct Move knight = legal_move_named(position, "e7e8n");
-    int *average = stats.root_average[knight.from][knight.to];
-    average[WHITE_KNIGHT] = -30;
+    stats.root_moves = root_moves;
+    stats.root_count = prepare_root_moves(&position, root_moves);
+    find_root_move(&stats, knight)->average = -30;
     assert(negamax(&position, 1, 0, PV_NODE, -INFINITE_SCORE, INFINITE_SCORE,
                    -1, NULL, NULL, NULL, &stats, &result));
     /* All four promotions use e7 and e8. Only the knight inherits -30. */
-    assert(average[WHITE_KNIGHT] == (2 * 300 - 30) / 3);
-    assert(average[WHITE_BISHOP] == 2 * 300 / 3);
-    assert(average[WHITE_ROOK] == 2 * 500 / 3);
-    assert(average[WHITE_QUEEN] == 2 * 900 / 3);
+    assert(find_root_move(&stats, knight)->average == (2 * 300 - 30) / 3);
+    assert(find_root_move(&stats, legal_move_named(position, "e7e8b"))->average == 2 * 300 / 3);
+    assert(find_root_move(&stats, legal_move_named(position, "e7e8r"))->average == 2 * 500 / 3);
+    assert(find_root_move(&stats, legal_move_named(position, "e7e8q"))->average == 2 * 900 / 3);
+}
+
+/* Start each window experiment with the same winner from the last depth. */
+static void seed_root_leader(struct SearchStats *stats, const struct Position *position,
+                             struct Move move, int score, int average)
+{
+    stats->root_count = prepare_root_moves(position, root_moves);
+    struct RootMove *leader = find_root_move(stats, move);
+    assert(leader != NULL);
+    leader->score = score;
+    leader->average = average;
+    rank_root_moves(root_moves, stats->root_count);
 }
 
 static void test_aspiration_windows(void)
@@ -2205,15 +2234,14 @@ static void test_aspiration_windows(void)
     stats.nodes = 7;
     stats.deepest_pv_ply = MAX_SEARCH_PLY;
     struct SearchResult result;
-    int success = search_iteration(&position, 1, NULL, &history, NULL, &stats, &result);
+    stats.root_moves = root_moves;
+    stats.root_count = prepare_root_moves(&position, root_moves);
+    int success = search_iteration(&position, 1, &history, NULL, &stats, &result);
     assert(success && result.score == 0 && stats.nodes == 7 + 23);
     assert(result.selective_depth == 1 && stats.deepest_pv_ply == 0 && history.count == 1);
     expect_move(result, "d1b1");
 
-    struct SearchResult previous;
-    previous.pv_length = 1;
     struct Move preferred = { 0, 9, EMPTY, -1, -1, -1 }; /* a1b2 */
-    previous.pv[0] = preferred;
     /* The preferred move reaches node eight, worth +1 to White. Across
        retries, both the node count and the remaining depth can change. */
     struct {
@@ -2231,11 +2259,10 @@ static void test_aspiration_windows(void)
         { -MATE_SCORE, 1, 23, "a1b2" }
     };
     for (int i = 0; i < 7; i++) {
-        previous.score = 0;
-        stats.root_average[preferred.from][preferred.to][EMPTY] = cases[i].estimate;
+        seed_root_leader(&stats, &position, preferred, 0, cases[i].estimate);
         stats.nodes = 7;
         stats.deepest_pv_ply = MAX_SEARCH_PLY;
-        success = search_iteration(&position, 2, &previous, &history, NULL, &stats, &result);
+        success = search_iteration(&position, 2, &history, NULL, &stats, &result);
         assert(success && result.score == cases[i].score && result.pv_length == 1);
         assert(stats.nodes == 7 + cases[i].nodes && stats.deepest_pv_ply == 1);
         assert(result.selective_depth == 2);
@@ -2244,41 +2271,39 @@ static void test_aspiration_windows(void)
         assert(history.count == 1 && history.can_repeat[0] == 0);
         assert(same_repetition_position(&position, &history.positions[0]));
         assert(position.halfmove_clock == 99 && position.fullmove_number == 1);
-        assert(previous.score == 0 && previous.pv_length == 1);
-        expect_same_move(previous.pv[0], preferred);
     }
 
     /* Exhaust the counter during either the first attempt or its retry.
-       A failed iteration must leave its output and the previous PV intact. */
+       A failed iteration must leave the previous result intact. */
     for (int direction = 0; direction < 2; direction++) {
-        previous.score = direction == 0 ? -50 : 50;
+        int previous_score = direction == 0 ? -50 : 50;
         int first_attempt_nodes = direction == 0 ? 1 : 23;
         for (int allowed = first_attempt_nodes - 1; allowed <= first_attempt_nodes + 1; allowed++) {
-            stats.root_average[preferred.from][preferred.to][EMPTY] = previous.score;
-            result = previous;
+            seed_root_leader(&stats, &position, preferred, previous_score, previous_score);
+            result.score = previous_score;
+            result.pv_length = 1;
+            result.pv[0] = preferred;
             stats.nodes = ULLONG_MAX - allowed;
             stats.deepest_pv_ply = 0;
-            success = search_iteration(&position, 2, &previous, &history, NULL, &stats, &result);
+            success = search_iteration(&position, 2, &history, NULL, &stats, &result);
             assert(!success && stats.nodes == ULLONG_MAX && history.count == 1);
-            assert(result.score == previous.score && result.pv_length == 1);
+            assert(result.score == previous_score && result.pv_length == 1);
             expect_same_move(result.pv[0], preferred);
-            expect_same_move(previous.pv[0], preferred);
         }
     }
 
     /* Mate scores near either infinity must still fit inside a valid
        window, including a terminal root with no preferred move. */
     position = position_from_fen("k7/1Q6/2K5/8/8/8/8/8", "b", "-");
-    previous.score = -MATE_SCORE;
-    previous.pv_length = 0;
     stats.nodes = 0;
-    success = search_iteration(&position, 2, &previous, NULL, NULL, &stats, &result);
+    stats.root_count = prepare_root_moves(&position, root_moves);
+    success = search_iteration(&position, 2, NULL, NULL, &stats, &result);
     assert(success && result.score == -MATE_SCORE && result.pv_length == 0);
     assert(stats.nodes == 0 && stats.deepest_pv_ply == 0);
     position = position_from_fen("7k/8/5KQ1/8/8/8/8/8", "w", "-");
-    previous.score = MATE_SCORE - 1;
     stats.nodes = 0;
-    success = search_iteration(&position, 2, &previous, NULL, NULL, &stats, &result);
+    stats.root_count = prepare_root_moves(&position, root_moves);
+    success = search_iteration(&position, 2, NULL, NULL, &stats, &result);
     assert(success && result.score == MATE_SCORE - 1);
     expect_move(result, "g6g7");
     check_pv(position, result, 0);
@@ -4645,6 +4670,7 @@ int main(void)
     test_late_move_scout();
     test_first_root_cutoff();
     test_root_generation_order();
+    test_root_ranking_ties();
     test_aspiration_windows();
     test_promotion_averages();
     test_quiescence_bounds();

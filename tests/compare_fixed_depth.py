@@ -11,6 +11,7 @@ POSITIONS = [
     ("Starting position", "startpos"),
     ("King's knight opening", "startpos moves e2e4 e7e5 g1f3"),
     ("King's Gambit", "startpos moves e2e4 e7e5 f2f4"),
+    ("Advance Caro-Kann", "startpos moves e2e4 c7c6 d2d4 d7d5 e4e5 c8f5"),
     ("Knight repetition", "startpos moves g1f3 g8f6 f3g1 f6g8"),
     ("Castling rights", "fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"),
     ("Queen recapture", "fen 7k/8/4p3/3r4/8/8/8/K2Q4 w - - 0 1"),

@@ -1,4 +1,4 @@
-"""Replay both depth-one retries in the Qg7 mate position."""
+"""Compare aspiration retries in the Qg7 mate position and the Advance Caro-Kann."""
 
 from pathlib import Path
 import sys
@@ -49,6 +49,20 @@ def check_third_attempt(ours, theirs, control):
     print("Third attempt: C 26 nodes, reference 26, reference with two misses 28.")
 
 
+def check_caro_kann_retry(engine, trace):
+    position = "position startpos moves e2e4 c7c6 d2d4 d7d5 e4e5 c8f5\n"
+    ours = run([engine], position + "go depth 2\n")
+    theirs = run(trace, position + "bench 1 1 2 current depth\n")
+    c_moves = [line for line in ours.stderr.splitlines() if line.startswith("play ")]
+    # After the last window the reference plays the winner once to look for a ponder move.
+    search_trace = theirs.stderr.rsplit("root-window ", 1)[0]
+    ref_moves = [line for line in search_trace.splitlines() if line.startswith("play ")]
+    assert c_moves == ref_moves and len(c_moves) == 135
+    assert c_moves[80] == "play 81 ply 0 f1e2"
+    assert c_moves[83] == "play 84 ply 0 c2c4"
+    print("Caro-Kann: the retry starts with c2c4 at node 84. All 135 moves match.")
+
+
 def compare(engine):
     position = "position fen 7k/8/5KQ1/8/8/8/8/8 w - - 0 1\n"
     reference = Path(__file__).with_name("trace_root_window.py")
@@ -82,6 +96,7 @@ def compare(engine):
     for output in (ours.stdout, theirs.stdout, control.stdout):
         if "bestmove g6g7" not in output.splitlines():
             raise AssertionError("Expected every completed search to choose Qg7")
+    check_caro_kann_retry(engine, trace)
 
 
 if __name__ == "__main__":

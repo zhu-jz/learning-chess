@@ -127,6 +127,13 @@ struct CorrectionIndex {
     int non_pawn[2];
 };
 
+struct RootMove {
+    struct Move move;
+    int score;           /* Most recent attempt that searched this move. */
+    int previous_score;  /* Snapshot taken at the start of this depth. */
+    int average;         /* Centers the next iteration's window. */
+};
+
 struct SearchStats {
     unsigned long long nodes; /* Moves played by search during this go command. */
     int deepest_pv_ply;       /* Deepest positive-depth PV node this iteration. */
@@ -144,7 +151,8 @@ struct SearchStats {
     int root_window; /* Width at the start of this aspiration attempt. */
     int root_optimism;        /* Opposite sides use opposite signs. */
     int static_eval_at_ply[MAX_SEARCH_PLY]; /* Evaluations on the current path. */
-    int root_average[64][64][WHITE_QUEEN + 1]; /* From, to, promotion type (EMPTY for none). */
+    struct RootMove *root_moves;
+    int root_count;
 };
 
 /* One row answers: after this particular move, which replies worked? */
@@ -1559,6 +1567,14 @@ static int in_capture_stage(const struct Position *position, struct Move move)
 static int same_move(struct Move a, struct Move b)
 {
     return a.from == b.from && a.to == b.to && a.promotion == b.promotion;
+}
+
+static struct RootMove *find_root_move(struct SearchStats *stats, struct Move move)
+{
+    for (int i = 0; i < stats->root_count; i++)
+        if (same_move(stats->root_moves[i].move, move))
+            return &stats->root_moves[i];
+    return NULL;
 }
 
 /* The reference encodes castling with the rook's starting square as the
@@ -3370,6 +3386,12 @@ static int search_window(const struct Position *position, int depth, int ply, in
             begin_quiet_stage(position, &quiets, hints, ply, moves, i);
         if (excluded != NULL && same_move(moves[i], *excluded))
             continue;
+        struct RootMove *root = NULL;
+        if (ply == 0 && stats->root_count > 0) {
+            root = find_root_move(stats, moves[i]);
+            if (root == NULL)
+                continue;
+        }
         move_number++;
         stats->move_number_at_ply[ply] = move_number;
         /* An earlier move may have changed the depth for this sibling. */
@@ -3612,15 +3634,14 @@ static int search_window(const struct Position *position, int depth, int ply, in
             return 0;
         }
         int score = -reply.score;
-        if (ply == 0) {
+        if (root != NULL) {
             /* A scout and its re-search produce one result for this move. */
-            struct Move move = moves[i];
-            int *average = &stats->root_average[move.from][move.to][piece_type(move.promotion)];
-            *average = (2 * score + *average) / 3;
+            root->average = (2 * score + root->average) / 3;
+            root->score = move_number == 1 || score > alpha ? score : -INFINITE_SCORE;
 #ifdef TRACE_SEARCH_MOVES
             char played[6];
-            move_to_string(move, played);
-            fprintf(stderr, "root-average %s %d\n", played, *average);
+            move_to_string(root->move, played);
+            fprintf(stderr, "root-average %s %d\n", played, root->average);
             fprintf(stderr, "root-score %s %d\n", played, score);
 #endif
         }
@@ -3806,39 +3827,50 @@ static int earlier_generated_move(const struct Position *position, struct Move a
     return a.promotion > b.promotion; /* Queen, rook, bishop, knight. */
 }
 
-static int first_root_move(const struct Position *position, struct Move *first)
+static int prepare_root_moves(const struct Position *position, struct RootMove roots[])
 {
     struct Move moves[MAX_MOVES];
-    int candidates = collect_search_candidates(position, moves);
-    if (candidates <= 0)
-        return 0;
-    int earliest = 0;
-    for (int i = 1; i < candidates; i++) {
-        if (earlier_generated_move(position, moves[i], moves[earliest]))
-            earliest = i;
+    int count = collect_search_candidates(position, moves);
+    order_by_generation(position, moves, count);
+    /* An illegal move leaves a hole. Fill it from the tail, then test
+       the replacement before advancing to the next slot. */
+    int i = 0;
+    while (i < count) {
+        if (!move_keeps_king_safe(position, moves[i])) {
+            moves[i] = moves[--count];
+            continue;
+        }
+        roots[i].move = moves[i];
+        roots[i].score = -INFINITE_SCORE;
+        roots[i].previous_score = -INFINITE_SCORE;
+        roots[i].average = 0;
+        i++;
     }
-    if (move_keeps_king_safe(position, moves[earliest])) {
-        *first = moves[earliest];
-        return 1;
+    return count;
+}
+
+/* Rank by the current score, then by the previous iteration's score.
+   Keeping tied moves in order lets us carry the list across retries. */
+static void rank_root_moves(struct RootMove roots[], int count)
+{
+    for (int i = 1; i < count; i++) {
+        struct RootMove move = roots[i];
+        int j = i;
+        while (j > 0) {
+            struct RootMove before = roots[j - 1];
+            if (before.score > move.score ||
+                (before.score == move.score && before.previous_score >= move.previous_score))
+                break;
+            roots[j] = before;
+            j--;
+        }
+        roots[j] = move;
     }
-    /* The reference fills an illegal first slot from the tail, trying again
-       if necessary. The last legal candidate is exactly the replacement. */
-    int last = -1;
-    for (int i = 0; i < candidates; i++) {
-        if (move_keeps_king_safe(position, moves[i])
-            && (last < 0 || earlier_generated_move(position, moves[last], moves[i])))
-            last = i;
-    }
-    if (last < 0)
-        return 0;
-    *first = moves[last];
-    return 1;
 }
 
 /* Finish one depth, retrying if our starting score was a poor estimate.
    Only a result strictly inside the window supplies an exact root score. */
 static int search_iteration(const struct Position *position, int depth,
-                            const struct SearchResult *previous,
                             struct PositionHistory *history,
                             struct MoveHints *hints,
                             struct SearchStats *stats, struct SearchResult *result)
@@ -3846,15 +3878,10 @@ static int search_iteration(const struct Position *position, int depth,
     /* Keep the exact score in the UCI result. The preferred move's average
        estimates the next search window and its optimism. */
     int estimate = 0;
-    const struct Move *preferred = NULL;
-    struct Move preferred_move;
-    if (previous != NULL) {
-        if (previous->pv_length > 0) {
-            preferred = &previous->pv[0];
-            estimate = stats->root_average[preferred->from][preferred->to][piece_type(preferred->promotion)];
-        }
-    } else if (first_root_move(position, &preferred_move))
-        preferred = &preferred_move;
+    for (int i = 0; i < stats->root_count; i++)
+        stats->root_moves[i].previous_score = stats->root_moves[i].score;
+    if (stats->root_count > 0)
+        estimate = stats->root_moves[0].average;
 
     int optimism = 137 * estimate / (abs(estimate) + 185);
     stats->root_optimism = optimism;
@@ -3876,8 +3903,10 @@ static int search_iteration(const struct Position *position, int depth,
     int attempt_depth = depth;
     for (;;) {
         struct SearchResult attempt;
+        const struct Move *preferred = stats->root_count > 0 ? &stats->root_moves[0].move : NULL;
         if (!negamax(position, attempt_depth, 0, PV_NODE, alpha, beta, -1, preferred, history, hints, stats, &attempt))
             return 0;
+        rank_root_moves(stats->root_moves, stats->root_count);
 #ifdef TRACE_SEARCH_MOVES
         fprintf(stderr, "root-window %d %d %d %d nodes %llu\n",
                 attempt_depth, alpha, beta, attempt.score, stats->nodes);
@@ -3895,10 +3924,6 @@ static int search_iteration(const struct Position *position, int depth,
             if (attempt_depth > 1)
                 attempt_depth--;
             /* The score is a lower bound. Leave room above it. */
-            if (attempt.pv_length > 0) {
-                preferred_move = attempt.pv[0];
-                preferred = &preferred_move;
-            }
             beta = attempt.score + margin;
             if (beta > INFINITE_SCORE)
                 beta = INFINITE_SCORE;
@@ -3943,14 +3968,13 @@ static void read_go_command(const struct Position *position, const struct Positi
     struct SearchStats stats = { 0 };
     stats.table = table;
     stats.corrections = corrections;
+    static struct RootMove root_moves[MAX_MOVES];
+    stats.root_moves = root_moves;
+    stats.root_count = prepare_root_moves(&root, root_moves);
     struct SearchResult result;
     for (int current_depth = 1; current_depth <= depth; current_depth++) {
-        /* Reuse only the last completed iteration of this go command. */
-        const struct SearchResult *previous = NULL;
-        if (current_depth > 1)
-            previous = &result;
         struct SearchResult iteration;
-        if (!search_iteration(&root, current_depth, previous,
+        if (!search_iteration(&root, current_depth,
                               &search_history, &hints, &stats, &iteration)) {
             puts("info string Cannot complete search");
             if (current_depth == 1)
