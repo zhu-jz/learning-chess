@@ -6282,6 +6282,37 @@ test build. All 14 positions matched on best move, score, full principal
 variation, and node count. The starting position took 5,771 nodes and
 the Najdorf took 16,829. The public engine accepts depths one through eight.
 
+## Lesson 143 — What does White learn at depth nine?
+
+The public engine now accepts `go depth 9`. Try it from the starting position.
+
+```text
+ucinewgame
+position startpos
+go depth 9
+```
+
+| Iteration | White's expected continuation | Score | Cumulative nodes |
+| --- | --- | ---: | ---: |
+| 8 | 1.e4 d5 2.e5 Bf5 3.d4 e6 4.h4 Ne7 | +32 cp | 2,410 |
+| 9 | 1.e4 d5 2.exd5 Qxd5 3.Nc3 | +79 cp | 5,771 |
+
+White still chooses **1.e4**. The change comes after **1…d5**. At depth
+eight White advances the e-pawn. At depth nine White captures, then
+develops a knight with an attack on the black queen. The ninth iteration
+adds 3,361 nodes to the search.
+
+The last UCI report contains three different lengths. `depth 9` names
+the completed iteration. `seldepth 11` records how far the search reached
+at a principal-variation node. The printed `pv` contains the five moves
+the engine saved as its best continuation.
+
+The regular comparison now runs each of the 14 positions at all nine
+depths. Each pair starts from a fresh game and compares the best move,
+score type and value, full principal variation, and cumulative node count.
+The UCI test also checks every starting-position report in order, including
+its selective depth.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
@@ -6320,7 +6351,7 @@ After compiling, run:
 ```
 
 With the reference engine in `minifish-reference-2026-11-05`, run the
-112 fixed-depth comparisons and return a failing exit status on any difference.
+126 fixed-depth comparisons and return a failing exit status on any difference.
 
 ```powershell
 .\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --strict

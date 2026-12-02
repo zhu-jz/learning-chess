@@ -1312,7 +1312,7 @@ class UciTests(unittest.TestCase):
         self.expect_exit()
 
     def test_iterative_deepening_reports_all_iterations(self):
-        self.send("go depth 8\n")
+        self.send("go depth 9\n")
         for depth, seldepth, score, nodes, pv in [
                 (1, 1, 87, 35, ["e2e4"]),
                 (2, 2, 87, 56, ["e2e4"]),
@@ -1321,7 +1321,8 @@ class UciTests(unittest.TestCase):
                 (5, 4, 85, 600, ["e2e4", "d7d5", "e4d5"]),
                 (6, 6, 83, 841, ["e2e4", "d7d5", "e4d5", "e7e5", "d5e6", "c8e6"]),
                 (7, 7, 43, 1439, ["e2e4", "d7d5", "e4d5", "d8d5", "d2d4", "g8f6"]),
-                (8, 8, 32, 2410, ["e2e4", "d7d5", "e4e5", "c8f5", "d2d4", "e7e6", "h2h4", "g8e7"])]:
+                (8, 8, 32, 2410, ["e2e4", "d7d5", "e4e5", "c8f5", "d2d4", "e7e6", "h2h4", "g8e7"]),
+                (9, 11, 79, 5771, ["e2e4", "d7d5", "e4d5", "d8d5", "b1c3"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), ("cp", score, nodes, pv))
         self.expect("bestmove e2e4")
         self.expect_position(START_POSITION)
@@ -1833,10 +1834,10 @@ class UciTests(unittest.TestCase):
     def test_go_validation_and_counter_preservation(self):
         self.send("position fen " + SAMPLE_FEN + "\n")
         for command in ["go", "go infinite", "go movetime 100", "go depth", "go depth 0",
-                        "go depth 9", "go depth -1", "go depth 1x", "go depth 1 extra",
+                        "go depth 10", "go depth -1", "go depth 1x", "go depth 1 extra",
                         "go depth 2147483648"]:
             self.send(command + "\n")
-            self.expect("info string Invalid go command: expected go depth 1..8")
+            self.expect("info string Invalid go command: expected go depth 1..9")
             self.expect_position(SAMPLE_POSITION)
         for pieces in [{}, {"a1": "K"}, {"a8": "k"},
                        {"a1": "K", "h1": "K", "a8": "k"}]:
