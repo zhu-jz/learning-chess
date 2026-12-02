@@ -6116,6 +6116,51 @@ The expected result for this lesson is **95 of 96** exact comparisons.
 The King's Gambit shows `N` at depth eight, and strict mode returns exit
 code 1. The standard depth-seven comparison passes all 84 cases.
 
+## Lesson 139 — Which evaluation teaches the move history?
+
+In the King's Gambit, both engines reached the bishop move `f8c5` at
+node 3376 with its main history entry at **−109**. They had made the same
+updates to that entry up to this point. The first difference came when
+they rewarded the bishop for the change in evaluation after its move.
+To see where that difference came from, follow an earlier search of
+White's `b1c3`.
+
+The table supplied a corrected static evaluation of **−183** for White.
+The engine then searched the alternatives to `b1c3` on the same board, at
+the same ply. That search used a different table key and left **−177** as
+the evaluation at this ply. When the original search finished at node
+3267, both engines returned **−164** with eight plies of depth. They
+disagreed about how much to teach correction history.
+
+| Step | Before this lesson | Reference and revised C |
+| --- | ---: | ---: |
+| Static evaluation used at node 3267 | −183 | −177 |
+| Correction bonus for the result −164 | +19 | +13 |
+| White's corrected evaluation after Black plays `f8c5` at node 3376 | +38 | +37 |
+| Bonus applied to the bishop's main history | +992 | +1008 |
+| Bishop's history immediately after that update | −78 | −77 |
+
+The correction bonus is the difference between the result and the static
+evaluation, multiplied by depth and divided by eight. Later, after the
+bishop move, White's raw evaluation is **41** in both engines. The two
+learned corrections turn it into 38 or 37. Black's evaluation before the
+move was −100, so the reference rewards Black with
+`−16 × (−100 + 37) = 1008`. By the time the move picker orders the
+bishop in Lesson 138, the one-unit history difference determines whether
+it reaches the quiet-move sorting threshold.
+
+The C search now reads the evaluation left at the shared ply when
+verification returns. Later pruning and correction history use that value.
+The original table probe still owns its raw evaluation, and the decision
+about whether the position was improving was already made on entry.
+The focused rook-ending test gives the two probes different evaluations
+and checks both the correction learned and the raw value saved.
+
+The depth-eight King's Gambit searches now visit the same **5129 moves
+in the same order**, choose `e5f4`, and report **+80 cp**. All 12 positions
+match at depth eight in the test build, bringing the total through depth
+eight to **96 of 96**. The public UCI limit is seven.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

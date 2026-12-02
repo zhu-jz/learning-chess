@@ -2713,6 +2713,34 @@ static void test_single_singular_extension(void)
     assert(stats.excluded_at_ply[1] == NULL && history.count == 1);
 }
 
+static void test_static_eval_after_verification(void)
+{
+    /* At clock 99 every legal move reaches the fifty-move draw. The two
+       table keys let us supply different evaluations for the same board. */
+    struct Position position = position_from_fen("7k/7r/8/8/8/8/R7/K7", "w", "-");
+    position.halfmove_clock = 99;
+    struct Move saved = legal_move_named(position, "a1b1");
+    clear_search_table(&table);
+    seed_table_entry(&position, 128, 18, 3, 1, BOUND_LOWER, 0, &saved);
+    struct TableProbe restricted = probe_search_table(&table, &position, &saved);
+    save_search_result(&restricted, 64, 0, EVAL_ONLY_DEPTH, 1, BOUND_NONE, 0, NULL);
+
+    static struct CorrectionHistory corrections[2];
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    stats.root_depth = 7;
+    stats.corrections = corrections;
+    struct SearchResult result;
+    assert(negamax(&position, 6, 1, PV_NODE, 40, 41, -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == 1 && stats.static_eval_at_ply[1] == 64);
+    /* The original probe saves its raw 128. Correction history learns
+       from the latest evaluation: (1 - 64) * 6 / 8 rounds toward zero. */
+    struct TranspositionEntry *entry = find_table_entry(&table, &position);
+    assert(entry != NULL && entry->static_eval == 128 && entry->depth == 6);
+    struct CorrectionIndex index = correction_index(&position);
+    assert(corrections[WHITE].non_pawn[WHITE][index.non_pawn[WHITE]] == -47);
+}
+
 static void test_multiple_singular_extensions(void)
 {
     /* A PV move can earn only one ply. A capture or promotion can earn two. */
@@ -4656,6 +4684,7 @@ int main(void)
     test_excluded_move_search();
     test_singular_search_target();
     test_single_singular_extension();
+    test_static_eval_after_verification();
     test_multiple_singular_extensions();
     test_singular_verification_cutoff();
     test_shorter_saved_move_search();

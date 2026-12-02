@@ -3192,6 +3192,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
             history_row = &stats->corrections[position->side_to_move];
             static_eval = corrected_static_eval(uncorrected_eval, correction);
         }
+        stats->static_eval_at_ply[ply] = static_eval;
         /* On a main-search miss, the reference saves the raw evaluation
            together with its PV flag before any early return. */
         if (main_search && excluded == NULL && entry == NULL && stats->table != NULL)
@@ -3218,7 +3219,6 @@ static int search_window(const struct Position *position, int depth, int ply, in
                 int margin = reverse_futility_margin(depth, improving, opponent_worsening,
                                                      stats->move_stat_at_ply[ply - 1], correction);
                 if (estimate - margin >= beta) {
-                    stats->static_eval_at_ply[ply] = static_eval;
                     result->score = estimate;
                     free(moves);
                     return 1;
@@ -3232,7 +3232,6 @@ static int search_window(const struct Position *position, int depth, int ply, in
                 && static_eval >= beta - 23 * depth + 201 - 5 * improving
                 && has_non_pawn_material(position)) {
                 int null_score;
-                stats->static_eval_at_ply[ply] = static_eval;
                 if (!search_after_pass(position, depth, ply, node_type, beta, estimate, history,
                                        hints, stats, &null_score)) {
                     free(moves);
@@ -3251,7 +3250,6 @@ static int search_window(const struct Position *position, int depth, int ply, in
                 int skip = entry != NULL && entry->bound != BOUND_NONE && entry->depth >= depth - 3
                     && score_from_table(entry->score, ply, position->halfmove_clock) < target;
                 if (!skip) {
-                    stats->static_eval_at_ply[ply] = static_eval;
                     struct Move capture;
                     int score;
                     if (!search_probcut(position, depth, ply, node_type, target, table_move,
@@ -3270,8 +3268,8 @@ static int search_window(const struct Position *position, int depth, int ply, in
                 }
             }
         }
-    }
-    stats->static_eval_at_ply[ply] = static_eval;
+    } else if (main_search)
+        stats->static_eval_at_ply[ply] = static_eval;
     if (depth <= 0) {
         /* A main search reduced to the horizon starts a new quiescence
            visit. Its probe can see the evaluation the main search saved. */
@@ -3350,6 +3348,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
     struct Move failed_moves[32];
     int failed_count = 0;
     int move_number = 0;
+    int improving = static_eval > earlier_eval;
     for (int i = 0; i < count; i++) {
         if (in_check && i == after_preferred) {
             count = generate_ordered_evasions(position, moves, hints, replies, preferred);
@@ -3375,7 +3374,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
         stats->move_number_at_ply[ply] = move_number;
         /* An earlier move may have changed the depth for this sibling. */
         int move_limit = 3 + depth * depth;
-        if (static_eval <= earlier_eval)
+        if (!improving)
             move_limit /= 2;
         if (limit_quiets && move_number >= move_limit && result->score > TABLEBASE_LOSS) {
             int keep = skip_later_quiets(position, moves, count, i, ordinary_start);
@@ -3400,7 +3399,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
         int gives_check = is_in_check(&child, child.side_to_move);
         if (can_prune && result->score > TABLEBASE_LOSS) {
             int victim = position->board[moves[i].to];
-            int reduction = base_move_reduction(depth, move_number, static_eval > earlier_eval,
+            int reduction = base_move_reduction(depth, move_number, improving,
                                                 beta - alpha, stats->root_window);
             int estimated_depth = child_depth - reduction / 1024;
             if (estimated_depth < 0)
@@ -3483,6 +3482,10 @@ static int search_window(const struct Position *position, int depth, int ply, in
                 free(moves);
                 return 0;
             }
+            /* Verification evaluates this board again at the same ply.
+               Later pruning and correction history use that evaluation.
+               The improving flag was decided when this visit began. */
+            static_eval = stats->static_eval_at_ply[ply];
             if (alternatives_can_cut_off(reply.score, target, beta)) {
 #ifdef TRACE_SEARCH_MOVES
                 char name[6];
@@ -3570,7 +3573,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
                     move_adjustment -= 2048;
                 if (stats->cutoffs_at_ply[ply + 1] > 3)
                     move_adjustment += 1024;
-                scout_depth = late_scout_depth(depth, child_depth, move_number, static_eval > earlier_eval,
+                scout_depth = late_scout_depth(depth, child_depth, move_number, improving,
                                                beta - alpha, stats->root_window, move_adjustment,
                                                stats->move_stat_at_ply[ply]);
                 scout_type = CUT_NODE;
