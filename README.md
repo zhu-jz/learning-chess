@@ -5823,6 +5823,57 @@ when to run it and whether its result earns an extra ply is the next
 step. The standard single-worker UCI suite still matches all **72 of 72**
 searches through depth six.
 
+## Lesson 132 — When does a saved move earn one more ply?
+
+Take this rook ending with White to move. The halfmove clock is 98, so
+two quiet moves can reach the fifty-move draw.
+
+```text
+position fen 7k/7r/8/8/8/8/R7/K7 w - - 98 1
+```
+
+Suppose a transposition table entry recommends **Kb1**. It records a
+lower bound for White. At six plies remaining, how much worse would
+every other move have to be for the engine to spend another ply on Kb1?
+
+The main search now asks that question when it reaches a qualifying
+table move. It runs the search from Lesson 131 on the **same board, at
+the same ply**, with the saved move excluded. For a principal-variation
+node, the target is the saved score minus three times the remaining depth.
+The alternatives get a one-point window ending at that target and a
+search depth of `(depth - 1) / 2`. At depth six they get two plies.
+
+The focused test starts this position one ply below the root of a
+seven-ply iteration, with six plies left. It uses the material evaluator
+and supplies the same saved moves to both engines. Only the score stored
+for Kb1 changes. The scores in the table are internal search units.
+
+| Saved score | Target | Alternatives return | Depth given to the child after Kb1 | Total nodes |
+| ---: | ---: | ---: | ---: | ---: |
+| 18 | 0 | 0 | 5 | 32 |
+| 19 | 1 | 0 | 6 | 42 |
+
+At target zero an alternative reaches the target, so Kb1 gets its usual
+five plies in the child. At target one the alternatives fall short, so
+the child gets six. The reference and the C engine agree on both node
+counts. The extra ply belongs to Kb1 alone.
+
+Several conditions govern this test. The saved move must be legal and
+its entry must give a lower or exact bound, searched to at least the
+current depth minus three. The absolute saved score must be below 10000.
+The minimum remaining depth is six, rising to eight when both the node
+and the entry are marked as principal variation. A scout at a node
+marked as principal variation gives the alternatives a wider margin of
+four score units per remaining ply. The search starts verification below
+the root and before twice the requested iteration depth. It can never
+start another verification at the ply where a move is already excluded.
+
+The controlled test enters the main move loop directly. Ordinary UCI
+searches accept depths one through six, and all **72 of 72** standard
+results match. Later lessons will cover the reference's larger extensions
+for much weaker alternatives and its responses when an alternative
+reaches the target.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

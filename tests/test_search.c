@@ -2620,6 +2620,94 @@ static void test_excluded_move_search(void)
     }
 }
 
+static void test_singular_search_target(void)
+{
+    struct Position position = position_from_fen("7k/7r/8/8/8/8/R7/K7", "w", "-");
+    struct Move saved = legal_move_named(position, "a1b1");
+    struct SearchStats stats = { 0 };
+    stats.root_depth = 7;
+    struct TranspositionEntry entry = { 0 };
+    entry.bound = BOUND_LOWER;
+    entry.score = 100;
+    entry.depth = 3;
+    int target;
+    assert(singular_search_target(&entry, &position, 6, 1, PV_NODE, &stats, &target));
+    assert(target == 82);
+    assert(!singular_search_target(&entry, &position, 5, 1, PV_NODE, &stats, &target));
+    assert(!singular_search_target(&entry, &position, 6, 0, PV_NODE, &stats, &target));
+    assert(!singular_search_target(&entry, &position, 6, 14, CUT_NODE, &stats, &target));
+    assert(singular_search_target(&entry, &position, 6, 13, CUT_NODE, &stats, &target));
+
+    entry.pv = 1;
+    entry.bound = BOUND_EXACT;
+    entry.depth = 5;
+    stats.pv_at_ply[1] = 1;
+    assert(!singular_search_target(&entry, &position, 7, 1, PV_NODE, &stats, &target));
+    assert(singular_search_target(&entry, &position, 8, 1, PV_NODE, &stats, &target));
+    assert(target == 76);
+    assert(singular_search_target(&entry, &position, 6, 1, CUT_NODE, &stats, &target));
+    assert(target == 76); /* A marked scout gives alternatives four units per ply. */
+    stats.excluded_at_ply[1] = &saved;
+    assert(!singular_search_target(&entry, &position, 6, 1, CUT_NODE, &stats, &target));
+    stats.excluded_at_ply[1] = NULL;
+    entry.depth = 2;
+    assert(!singular_search_target(&entry, &position, 6, 1, CUT_NODE, &stats, &target));
+    entry.depth = 3;
+    entry.bound = BOUND_UPPER;
+    assert(!singular_search_target(&entry, &position, 6, 1, CUT_NODE, &stats, &target));
+    entry.bound = BOUND_LOWER;
+    entry.score = KNOWN_WIN;
+    assert(!singular_search_target(&entry, &position, 6, 1, CUT_NODE, &stats, &target));
+    entry.score = -KNOWN_WIN;
+    assert(!singular_search_target(&entry, &position, 6, 1, CUT_NODE, &stats, &target));
+}
+
+static void test_single_singular_extension(void)
+{
+    /* At clock 98 the quiet king moves bring the fifty-move draw close.
+       Keep the board and child hint fixed. Only the saved score changes. */
+    struct Position position = position_from_fen("7k/7r/8/8/8/8/R7/K7", "w", "-");
+    position.halfmove_clock = 98;
+    struct Move saved = legal_move_named(position, "a1b1");
+    struct Position child = position;
+    assert(apply_move(&child, saved));
+    struct Move reply = legal_move_named(child, "h8g8");
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &position);
+    for (int score = 18; score <= 19; score++) {
+        clear_move_hints(&hints);
+        clear_search_table(&table);
+        seed_table_entry(&position, 0, score, 3, 1, BOUND_LOWER, 0, &saved);
+        seed_table_entry(&child, 0, 0, EVAL_ONLY_DEPTH, 2, BOUND_NONE, 0, &reply);
+        struct SearchStats stats = { 0 };
+        stats.root_depth = 7;
+        stats.table = &table;
+        struct SearchResult result;
+        assert(negamax(&position, 6, 1, PV_NODE, -50, 50, -1, NULL, &history, &hints, &stats, &result));
+        assert(result.score == -1 && history.count == 1 && stats.excluded_at_ply[1] == NULL);
+        /* The alternatives score zero. Equality keeps the normal depth.
+           Raising the target to one buys one more ply in the child. */
+        struct TranspositionEntry *child_entry = find_table_entry(&table, &child);
+        assert(child_entry != NULL);
+        if (score == 18) {
+            assert(stats.nodes == 32 && child_entry->depth == 4);
+        } else {
+            assert(stats.nodes == 42 && child_entry->depth == 5);
+        }
+    }
+
+    /* Even if verification cannot count its first move, release the exclusion. */
+    clear_search_table(&table);
+    seed_table_entry(&position, 0, 19, 3, 1, BOUND_LOWER, 0, &saved);
+    struct SearchStats stats = { 0 };
+    stats.root_depth = 7;
+    stats.table = &table;
+    stats.nodes = ULLONG_MAX;
+    struct SearchResult result;
+    assert(!negamax(&position, 6, 1, PV_NODE, -50, 50, -1, NULL, &history, NULL, &stats, &result));
+    assert(stats.excluded_at_ply[1] == NULL && history.count == 1);
+}
+
 static void test_promotion_stages(void)
 {
     /* White can advance on c8 or take the rook on b8. Both queen
@@ -4394,6 +4482,8 @@ int main(void)
     test_probcut_verification();
     test_excluded_move_keys();
     test_excluded_move_search();
+    test_singular_search_target();
+    test_single_singular_extension();
     test_promotion_stages();
     test_deferred_captures();
     test_main_capture_stages();
