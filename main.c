@@ -51,7 +51,11 @@ static const struct Move empty_move = { -1, -1, EMPTY, -1, -1, -1 };
 enum { MAX_MOVES = 64 * 64 * 4 };
 
 /* Static NNUE scores stop at 31743. Leave room above them for mate distances. */
-enum { MATE_SCORE = 32000, INFINITE_SCORE = 32001, MAX_SEARCH_DEPTH = 13 };
+enum { MATE_SCORE = 32000, INFINITE_SCORE = 32001 };
+/* A diagnostic build can search deeper than the public UCI limit. */
+#ifndef MAX_SEARCH_DEPTH
+#define MAX_SEARCH_DEPTH 13
+#endif
 /* Quiescence can follow checks beyond the requested depth. Bound recursion
    even when a long sequence does not repeat a position. */
 enum { MAX_SEARCH_PLY = 128 };

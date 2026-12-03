@@ -6568,6 +6568,52 @@ Select-String -Path build\lesson149-scout.txt -Pattern '^null-verify ply 1 '
 Both sides to move now appear in the regular comparison at depths one
 through thirteen.
 
+## Lesson 150 — How far does the search match in a single run?
+
+When a GUI sends `go depth 24`, the engine searches depth one first and
+works its way up. Each completed iteration reports a score, the line of
+moves the engine expects (the principal variation), and the total nodes
+visited since the search began. Reading those reports lets us find the
+first visible difference with just one search per engine per position.
+
+The ordinary build accepts depths through 13. To run this experiment,
+compile a second executable with a higher limit and compare it with the
+native reference. From the project root in PowerShell, run
+
+```powershell
+New-Item -ItemType Directory -Force build | Out-Null
+$env:Path = 'C:\msys64\ucrt64\bin;' + $env:Path
+gcc -std=c11 -O2 -DMAX_SEARCH_DEPTH=24 main.c -o build\lesson150-depth24.exe -lm
+.\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\lesson150-depth24.exe --sweep --max-depth 24 --strict
+```
+
+The sweep checks the score and its bound, selective depth, the full
+principal variation, and cumulative nodes at every depth. At the requested
+depth it also checks the final `bestmove`. Elapsed time, nodes per second,
+and the optional ponder move are outside this comparison.
+
+**356 of 384 iterations matched.** All 16 positions agreed through depth
+16. Eight agreed at every depth through 24, including their final move:
+Sicilian Najdorf, en passant, promotion, queen mate in two, pawn ending,
+blocked bishop with either side to move, and the fifty-move boundary.
+Here is where the other eight first differed.
+
+| First depth | Position | Fields that differed at that depth |
+| ---: | --- | --- |
+| 17 | Starting position | Nodes (322,516 learning engine, 328,540 reference) |
+| 20 | Advance Caro-Kann | Score, selective depth, principal variation, nodes |
+| 21 | Knight repetition | Nodes (715,847 learning engine, 707,639 reference) |
+| 22 | Castling rights | Score, principal variation, nodes |
+| 22 | Check evasion | Principal variation (both give the same eight moves, then only the learning engine continues) |
+| 23 | King's Gambit | Score, principal variation, nodes |
+| 23 | Queen recapture | Score, principal variation, nodes |
+| 24 | King's knight opening | Score, principal variation, nodes |
+
+To reproduce the earliest difference, add `--position "Starting position"`
+and set `--max-depth 17`. Both engines score the position at +40 centipawns
+and report the same line. The difference of 6,024 nodes gives us a specific
+search to investigate. With `--strict`, this difference produces exit code 1.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
@@ -6605,8 +6651,12 @@ After compiling, run:
 .\.venv\Scripts\python.exe tests\test_uci.py build\learning-chess.exe
 ```
 
-With the reference engine in `minifish-reference-2026-11-05`, run the
-208 fixed-depth comparisons and return a failing exit status on any difference.
+The standard comparison starts fresh engines at each of 13 depths for
+each of 16 positions. It checks the final best move, score, principal
+variation, and node count. The runner uses the native executable in
+`build/minifish-reference` (with `.exe` on Windows). On Windows it
+also looks for the bundled `minifish-reference-2026-11-05/bin/minifish.exe`.
+Use `--reference PATH` to select another executable or a Python entry point.
 
 ```powershell
 .\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --strict
