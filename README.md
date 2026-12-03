@@ -6427,6 +6427,56 @@ the largest local depth on entry to a reference search call in the
 eleventh iteration was 13. Lesson 145's depth-14 null-move verification
 is covered by its focused test.
 
+## Lesson 147 — When can a pawn ending verify a pass?
+
+The public engine now accepts `go depth 12`. The pawn ending gives us a
+small board on which to watch Lesson 145's null-move verification.
+
+```text
+position fen 8/7p/8/8/8/8/2k5/K7 w - - 0 1
+go depth 12
+```
+
+White has just one legal move, **Ka2**. Black starts with a king and a
+pawn, so the search rule requiring a piece other than a king or pawn
+prevents Black from trying a pass. Follow the pawn down the h-file in
+this side line.
+
+```text
+1.Ka2 h5 2.Ka3 h4 3.Ka4 h3 4.Ka5 h2 5.Ka4 h1=Q
+```
+
+The new queen makes Black eligible to pass. After either **6.Ka5** or
+**6.Kb5**, the search reaches Black at ply 11 with a local depth of 14.
+The ply counts moves already played from the root. The local depth is
+the remaining depth after extensions and reductions. Here Black tries
+a pass and then verifies it with five plies from the original board.
+
+| White's sixth move | Cutoff score (beta) | Pass score | Verification score | Score returned |
+| --- | ---: | ---: | ---: | ---: |
+| Ka5 | 2,232 | 2,237 | 2,506 | 2,237 |
+| Kb5 | 2,232 | 2,237 | 2,488 | 2,237 |
+
+These scores use the engine's internal units and are from Black's point
+of view. Each verification reaches beta, so the search keeps the pass
+score. The completed UCI report is from White's point of view and gives
+`bestmove a1a2` at **−1,100 cp** after **10,520 nodes**.
+
+To see the two checks, run this from the project root in PowerShell
+with the build directory and compiler set up as below.
+
+```powershell
+gcc -std=c11 -O0 -DTRACE_SEARCH_MOVES main.c -o build\lesson147-trace.exe -lm
+@('position fen 8/7p/8/8/8/8/2k5/K7 w - - 0 1', 'go depth 12', 'quit') |
+    .\build\lesson147-trace.exe 2> build\lesson147-trace.txt
+Select-String -Path build\lesson147-trace.txt -Pattern 'null-verify'
+```
+
+Across the 14 positions, both engines verified eight passes during the
+twelfth iteration. Six came from the castling-rights position and two
+from the pawn ending. All eight confirmed the cutoff. The focused test
+from Lesson 145 also covers a verification that falls short.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
@@ -6465,7 +6515,7 @@ After compiling, run:
 ```
 
 With the reference engine in `minifish-reference-2026-11-05`, run the
-154 fixed-depth comparisons and return a failing exit status on any difference.
+168 fixed-depth comparisons and return a failing exit status on any difference.
 
 ```powershell
 .\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --strict
