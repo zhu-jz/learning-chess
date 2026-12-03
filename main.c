@@ -113,7 +113,7 @@ struct SearchTable {
 };
 
 struct TableProbe {
-    struct TranspositionEntry *slot;  /* Where this visit will write. */
+    struct TranspositionEntry *slot;  /* Selected table slot, shared with later probes. */
     struct TranspositionEntry saved;  /* Copy of the hit, empty on a miss. */
     uint16_t key_tag;
     int generation;
@@ -3005,17 +3005,22 @@ static int quiescence(const struct Position *position, struct Move moves[], int 
 
 /* A lower bound says the saved move can reach at least this score.
    Give its alternatives a slightly easier target before extending it. */
-static int singular_search_target(const struct TranspositionEntry *entry, const struct Position *position,
+static int singular_search_target(const struct TableProbe *probe, const struct Position *position,
                                   int depth, int ply, int node_type, const struct SearchStats *stats, int *target)
 {
     if (ply == 0 || ply >= 2 * stats->root_depth || stats->excluded_at_ply[ply] != NULL)
         return 0;
+    /* Earlier searches can replace this slot. Read its current depth,
+       bound and PV flag, but keep the score paired with the original move. */
+    const struct TranspositionEntry *entry = probe->slot;
     int minimum_depth = node_type == PV_NODE && entry->pv ? 8 : 6;
     if (depth < minimum_depth || entry->depth < depth - 3)
         return 0;
     if (entry->bound != BOUND_LOWER && entry->bound != BOUND_EXACT)
         return 0;
-    int score = score_from_table(entry->score, ply, position->halfmove_clock);
+    if (probe->saved.bound == BOUND_NONE)
+        return 0;
+    int score = score_from_table(probe->saved.score, ply, position->halfmove_clock);
     if (abs(score) >= KNOWN_WIN)
         return 0;
     int margin = stats->pv_at_ply[ply] && node_type != PV_NODE ? 4 * depth : 3 * depth;
@@ -3521,7 +3526,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
         int extension = 0;
         int target;
         if (table_move != NULL && same_move(moves[i], *table_move)
-            && singular_search_target(entry, position, depth, ply, node_type, stats, &target)) {
+            && singular_search_target(&probe, position, depth, ply, node_type, stats, &target)) {
             /* Stay on this board and at this ply. Each call owns its move
                list, so the outer picker resumes after the saved move. */
             int verification_depth = (depth - 1) / 2;

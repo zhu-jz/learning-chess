@@ -2750,36 +2750,51 @@ static void test_singular_search_target(void)
     entry.bound = BOUND_LOWER;
     entry.score = 100;
     entry.depth = 3;
+    struct TableProbe probe = { 0 };
+    probe.saved = entry;
+    probe.slot = &entry;
     int target;
-    assert(singular_search_target(&entry, &position, 6, 1, PV_NODE, &stats, &target));
+    assert(singular_search_target(&probe, &position, 6, 1, PV_NODE, &stats, &target));
     assert(target == 82);
-    assert(!singular_search_target(&entry, &position, 5, 1, PV_NODE, &stats, &target));
-    assert(!singular_search_target(&entry, &position, 6, 0, PV_NODE, &stats, &target));
-    assert(!singular_search_target(&entry, &position, 6, 14, CUT_NODE, &stats, &target));
-    assert(singular_search_target(&entry, &position, 6, 13, CUT_NODE, &stats, &target));
+    assert(!singular_search_target(&probe, &position, 5, 1, PV_NODE, &stats, &target));
+    assert(!singular_search_target(&probe, &position, 6, 0, PV_NODE, &stats, &target));
+    assert(!singular_search_target(&probe, &position, 6, 14, CUT_NODE, &stats, &target));
+    assert(singular_search_target(&probe, &position, 6, 13, CUT_NODE, &stats, &target));
 
     entry.pv = 1;
     entry.bound = BOUND_EXACT;
     entry.depth = 5;
     stats.pv_at_ply[1] = 1;
-    assert(!singular_search_target(&entry, &position, 7, 1, PV_NODE, &stats, &target));
-    assert(singular_search_target(&entry, &position, 8, 1, PV_NODE, &stats, &target));
+    assert(!singular_search_target(&probe, &position, 7, 1, PV_NODE, &stats, &target));
+    assert(singular_search_target(&probe, &position, 8, 1, PV_NODE, &stats, &target));
     assert(target == 76);
-    assert(singular_search_target(&entry, &position, 6, 1, CUT_NODE, &stats, &target));
+    assert(singular_search_target(&probe, &position, 6, 1, CUT_NODE, &stats, &target));
     assert(target == 76); /* A marked scout gives alternatives four units per ply. */
     stats.excluded_at_ply[1] = &saved;
-    assert(!singular_search_target(&entry, &position, 6, 1, CUT_NODE, &stats, &target));
+    assert(!singular_search_target(&probe, &position, 6, 1, CUT_NODE, &stats, &target));
     stats.excluded_at_ply[1] = NULL;
     entry.depth = 2;
-    assert(!singular_search_target(&entry, &position, 6, 1, CUT_NODE, &stats, &target));
+    assert(!singular_search_target(&probe, &position, 6, 1, CUT_NODE, &stats, &target));
     entry.depth = 3;
     entry.bound = BOUND_UPPER;
-    assert(!singular_search_target(&entry, &position, 6, 1, CUT_NODE, &stats, &target));
+    assert(!singular_search_target(&probe, &position, 6, 1, CUT_NODE, &stats, &target));
     entry.bound = BOUND_LOWER;
-    entry.score = KNOWN_WIN;
-    assert(!singular_search_target(&entry, &position, 6, 1, CUT_NODE, &stats, &target));
-    entry.score = -KNOWN_WIN;
-    assert(!singular_search_target(&entry, &position, 6, 1, CUT_NODE, &stats, &target));
+    /* A child reused the slot. Its depth and bound decide whether to
+       verify, while the original move's score still sets the target. */
+    entry.key_tag = 2;
+    entry.score = 300;
+    entry.depth = EVAL_ONLY_DEPTH;
+    assert(!singular_search_target(&probe, &position, 6, 1, CUT_NODE, &stats, &target));
+    entry.depth = 3;
+    assert(singular_search_target(&probe, &position, 6, 1, CUT_NODE, &stats, &target));
+    assert(target == 76);
+    probe.saved.bound = BOUND_NONE;
+    assert(!singular_search_target(&probe, &position, 6, 1, CUT_NODE, &stats, &target));
+    probe.saved.bound = BOUND_LOWER;
+    probe.saved.score = KNOWN_WIN;
+    assert(!singular_search_target(&probe, &position, 6, 1, CUT_NODE, &stats, &target));
+    probe.saved.score = -KNOWN_WIN;
+    assert(!singular_search_target(&probe, &position, 6, 1, CUT_NODE, &stats, &target));
 }
 
 static void test_single_singular_extension(void)

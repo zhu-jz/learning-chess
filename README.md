@@ -6709,6 +6709,57 @@ differing reply. For `c7c5`, the 2,273 nodes before that search include
 the move itself. The separate `1 / 1` outside all completed replies is
 White's `e2e4`.
 
+## Lesson 153 — Can a table entry change before White plays its move?
+
+After `1.e4 c5`, both engines start the wider depth-14 search at node
+304,010. White first tries `g1f3`. Both engines spend 4,579 nodes on it
+and return 85. The first branch with a different count was White's second
+choice, `d2d4`. Our engine spent 5,192 nodes there and the reference spent
+5,695. Both still returned 85.
+
+The line is `1.e4 c5 2.d4 cxd4 3.Nf3 d6 4.Bb5+ Bd7`. White reaches ply
+eight with seven plies left. A transposition-table lookup suggests
+`b5d7` (Bxd7+), with a lower bound of
+221 from a depth-four search. Before White plays it, ProbCut tries a few
+captures. Those searches write to the same table as their parent. Here
+one of them puts a different position in the slot that held Bxd7.
+
+| Node counter | What the parent sees |
+| ---: | --- |
+| 311,031 | The original slot holds the move Bxd7, score 221, and depth 4. |
+| 311,065 | The parent still remembers Bxd7 and 221. The slot now holds a different key, score 192, and depth −6. |
+
+White must now decide whether Bxd7 might deserve a *singular extension*.
+The engine tests that by temporarily excluding Bxd7 and searching its
+alternatives. At depth seven, this test requires a table depth of at least
+four. Our old code used the saved four and tried `f3d4` as an alternative.
+The reference read the current −6, skipped the test, and played Bxd7 at
+node **311,066**.
+
+`singular_search_target` now uses the two parts of `TableProbe` for
+different questions. The live slot supplies the depth, bound, and PV flag
+that decide whether to run the test. If it qualifies, the score saved
+with the original move sets the target for its alternatives. The focused
+C test changes the slot after a probe and checks both decisions.
+
+With this change, all **10,927** counted moves in the wider search after
+`1.e4 c5` agree in order and ply. The starting position finishes depth 17
+at **328,540 nodes** and agrees at every iteration through depth 24.
+To repeat the starting-position check from PowerShell, use the project
+root, build directory, and GCC setup from Lesson 150.
+
+```powershell
+gcc -std=c11 -O2 -DMAX_SEARCH_DEPTH=24 main.c -o build\lesson153-deep.exe -lm
+.\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\lesson153-deep.exe --position "Starting position" --sweep --max-depth 24 --strict
+```
+
+Across all 16 positions, **366 of 384 iterations match**, up from 356.
+The starting position and queen recapture now both match through depth
+24, bringing the total to **10 of 16 positions**. All 16 agree through
+depth 19. The first remaining difference is the Advance Caro-Kann at
+depth 20, where the learning engine counts 1,929,065 nodes and the
+reference counts 1,585,192.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
