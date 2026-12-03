@@ -83,7 +83,7 @@ static void expect_same_move(struct Move actual, struct Move expected)
     assert(actual.rook_from == expected.rook_from && actual.rook_to == expected.rook_to);
 }
 
-static void check_move_preference(struct Position position, const char *preferred_text)
+static void check_special_move_preference(struct Position position, const char *preferred_text)
 {
     struct Move *moves = malloc(MAX_MOVES * sizeof(struct Move));
     struct Move *original = malloc(MAX_MOVES * sizeof(struct Move));
@@ -108,11 +108,9 @@ static void check_move_preference(struct Position position, const char *preferre
     for (int i = 0; i < count; i++)
         expect_same_move(moves[i], original[i]);
 
-    /* A matching hint identifies the move; the legal list supplies its
-       en passant and castling details. Underpromotions must match exactly. */
-    preferred.en_passant_capture_square = -1;
-    preferred.rook_from = -1;
-    preferred.rook_to = -1;
+    /* An ordinary move on these squares cannot stand in for a special move. */
+    struct Move ordinary = { preferred.from, preferred.to, EMPTY, -1, -1, -1 };
+    assert(move_index(moves, count, &ordinary) == -1);
     for (int repeat = 0; repeat < 2; repeat++) {
         search_move_first(moves, count, &preferred);
         expect_same_move(moves[0], original[selected]);
@@ -3989,20 +3987,31 @@ static void test_killer_ordering(void)
         expect_same_move(moves[i], original[i]);
     order_quiet_replies(&position, moves, 0, hints.killers[0], NULL);
 
-    /* Castling is quiet. Its fresh legal move must supply the rook squares
-       even if the saved hint contains only from/to/promotion identity. */
+    /* A remembered castle goes first when castling is legal here. */
     position = position_from_fen("7k/8/8/8/8/8/8/R3K3", "w", "-");
     position.castling[WHITE_QUEENSIDE] = 1;
     a = legal_move_named(position, "e1c1");
     hints.killers[0][0] = a;
-    hints.killers[0][0].rook_from = -1;
-    hints.killers[0][0].rook_to = -1;
     hints.killers[0][1] = illegal;
     count = generate_moves(&position, moves);
     order_captures_first(&position, moves, count, NULL);
     order_quiet_replies(&position, moves, count, hints.killers[0], NULL);
     expect_same_move(moves[0], a);
     assert(is_quiet_move(&position, a));
+
+    /* On this board e1c1 moves a rook. Remembering a castle with the
+       same UCI spelling must leave the quiet moves in their usual order. */
+    position = position_from_fen("7k/8/8/8/8/8/8/4R1K1", "w", "-");
+    struct Move rook_slide = legal_move_named(position, "e1c1");
+    count = generate_moves(&position, moves);
+    order_captures_first(&position, moves, count, NULL);
+    assert(move_index(moves, count, &rook_slide) > 0);
+    for (int i = 0; i < count; i++)
+        original[i] = moves[i];
+    const struct Move no_killers[2] = { empty_move, empty_move };
+    order_quiet_replies(&position, moves, count, no_killers, &a);
+    for (int i = 0; i < count; i++)
+        expect_same_move(moves[i], original[i]);
     free(original);
     free(moves);
 }
@@ -4672,12 +4681,12 @@ int main(void)
     assert(success && result.pv_length == 0 && stats.nodes == 0);
 
     position = position_from_fen("7k/P7/8/8/8/8/8/7K", "w", "-");
-    check_move_preference(position, "a7a8n");
+    check_special_move_preference(position, "a7a8n");
     position = position_from_fen("7k/8/8/3pP3/8/8/8/K7", "w", "d6");
-    check_move_preference(position, "e5d6");
+    check_special_move_preference(position, "e5d6");
     position = position_from_fen("7k/8/8/8/8/8/8/R3K3", "w", "-");
     position.castling[WHITE_QUEENSIDE] = 1;
-    check_move_preference(position, "e1c1");
+    check_special_move_preference(position, "e1c1");
 
     /* A preferred quiet move wins a root tie. Black's reply still follows
        ordinary generation order, and a later search with NULL starts fresh. */

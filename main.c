@@ -51,7 +51,7 @@ static const struct Move empty_move = { -1, -1, EMPTY, -1, -1, -1 };
 enum { MAX_MOVES = 64 * 64 * 4 };
 
 /* Static NNUE scores stop at 31743. Leave room above them for mate distances. */
-enum { MATE_SCORE = 32000, INFINITE_SCORE = 32001, MAX_SEARCH_DEPTH = 10 };
+enum { MATE_SCORE = 32000, INFINITE_SCORE = 32001, MAX_SEARCH_DEPTH = 11 };
 /* Quiescence can follow checks beyond the requested depth. Bound recursion
    even when a long sequence does not repeat a position. */
 enum { MAX_SEARCH_PLY = 128 };
@@ -1567,7 +1567,9 @@ static int in_capture_stage(const struct Position *position, struct Move move)
 
 static int same_move(struct Move a, struct Move b)
 {
-    return a.from == b.from && a.to == b.to && a.promotion == b.promotion;
+    /* Across boards, e1c1 can be a rook move or queenside castling. */
+    return a.from == b.from && a.to == b.to && a.promotion == b.promotion
+        && a.rook_from == b.rook_from && a.en_passant_capture_square == b.en_passant_capture_square;
 }
 
 static struct RootMove *find_root_move(struct SearchStats *stats, struct Move move)
@@ -3168,14 +3170,8 @@ static int search_window(const struct Position *position, int depth, int ply, in
     if (preferred != NULL && move_index(moves, count, preferred) < 0)
         preferred = NULL;
     const struct Move *table_move = NULL;
-    if (entry != NULL && entry->move.from >= 0) {
-        int index = move_index(moves, count, &entry->move);
-        /* A short table tag can match another board. Check the encoded
-           move type as well as its squares before trying the saved move. */
-        if (index >= 0 && moves[index].en_passant_capture_square == entry->move.en_passant_capture_square
-            && moves[index].rook_from == entry->move.rook_from)
-            table_move = &entry->move;
-    }
+    if (entry != NULL && entry->move.from >= 0 && move_index(moves, count, &entry->move) >= 0)
+        table_move = &entry->move;
     if (ply > 0 && preferred == NULL)
         preferred = table_move;
     /* At the root we already have a candidate. Below it, an unchecked PV

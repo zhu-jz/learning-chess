@@ -6389,6 +6389,44 @@ At ply 6 a descendant can pass again. While the outer verification is
 active, a successful pass there can cut off directly. Returning from
 verification clears the restriction for the next branch.
 
+## Lesson 146 — When does e1c1 mean two different moves?
+
+A GUI sends a move together with a position. On one board, `e1c1`
+can mean White castles queenside. On another, it can mean a rook slides
+from e1 to c1. The board tells the engine how to play the move. A
+remembered reply can come from a different board, so matching it by
+squares alone can send the wrong candidate to the front of the search.
+
+The castling-rights position exposed this at depth eleven.
+
+```text
+ucinewgame
+position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1
+go depth 11
+```
+
+Both engines chose `e2a6` at −119 cp and reported the same 14-move
+principal variation. The C engine visited 50,455 nodes and the reference
+visited 50,452. The first difference came on a side line. White had
+castled kingside, putting the rook on f1, and later moved it to e1.
+After Black's `a8e8`, the C engine looked up its remembered reply and
+found a queenside castle. The legal list contained the rook slide
+`e1c1`. Matching the squares gave that slide the castle's priority.
+At node 29,251 the reference tried the knight move `e5c6`.
+
+The move structure already records which rook moves during castling and
+which pawn square is emptied during en passant. `same_move` now checks
+those fields along with the starting square, destination, and promotion
+piece. The focused test remembers a castle, sets up a board where a rook
+can play `e1c1`, and checks that the remembered reply leaves the rook in
+its usual place in the move list.
+
+With this change all 50,452 visits agree in order and ply. The public
+engine now accepts depths one through eleven. Across the 14 positions,
+the largest local depth on entry to a reference search call in the
+eleventh iteration was 13. Lesson 145's depth-14 null-move verification
+is covered by its focused test.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
@@ -6427,7 +6465,7 @@ After compiling, run:
 ```
 
 With the reference engine in `minifish-reference-2026-11-05`, run the
-140 fixed-depth comparisons and return a failing exit status on any difference.
+154 fixed-depth comparisons and return a failing exit status on any difference.
 
 ```powershell
 .\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --strict
