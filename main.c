@@ -148,6 +148,7 @@ struct SearchStats {
     int in_check_at_ply[MAX_SEARCH_PLY];
     int cutoffs_at_ply[MAX_SEARCH_PLY + 2];
     int root_depth;  /* Requested iteration depth, including during a shallower retry. */
+    int min_null_ply; /* Earliest ply allowed to pass during verification. Zero outside verification. */
     int root_window; /* Width at the start of this aspiration attempt. */
     int root_optimism;        /* Opposite sides use opposite signs. */
     int static_eval_at_ply[MAX_SEARCH_PLY]; /* Evaluations on the current path. */
@@ -2438,11 +2439,11 @@ static int negamax(const struct Position *position, int depth, int ply, int node
                    struct MoveHints *hints,
                    struct SearchStats *stats, struct SearchResult *result);
 
-/* Search from the opponent's side with a one-point window. Give the caller
-   the score from its own side again, and restore history even on failure. */
+/* Search from the opponent's side after passing. At depth 14 or more,
+   check a possible cutoff again with the original side to move. */
 static int search_after_pass(const struct Position *position, int depth, int ply, int node_type, int beta,
-                             int estimate, struct PositionHistory *history, struct MoveHints *hints,
-                             struct SearchStats *stats, int *score)
+                             int estimate, int previous_to, struct PositionHistory *history,
+                             struct MoveHints *hints, struct SearchStats *stats, int *score)
 {
     struct Position child;
     if (!enter_null_child(position, &child, history))
@@ -2458,13 +2459,28 @@ static int search_after_pass(const struct Position *position, int depth, int ply
                           NULL_MOVE_TO, NULL, history, hints, stats, &reply);
     if (history != NULL)
         history->count--;
-    if (success) {
-        *score = -reply.score;
+    if (!success)
+        return 0;
+    *score = -reply.score;
 #ifdef TRACE_SEARCH_MOVES
-        fprintf(stderr, "null-result ply %d score %d nodes %llu\n", ply, *score, stats->nodes);
+    fprintf(stderr, "null-result ply %d score %d nodes %llu\n", ply, *score, stats->nodes);
 #endif
-    }
-    return success;
+    if (*score < beta || depth < 14 || stats->min_null_ply != 0)
+        return 1;
+
+    /* Verify at the same ply and reduced depth. Block another pass for
+       the first three quarters of this search, then allow passes again. */
+    stats->min_null_ply = ply + 3 * child_depth / 4;
+    success = negamax(position, child_depth, ply, SCOUT_NODE, beta - 1, beta,
+                      previous_to, NULL, history, hints, stats, &reply);
+    stats->min_null_ply = 0;
+    if (!success)
+        return 0;
+    /* A confirmation keeps the pass score. A refutation tells the caller
+       to continue at the original depth. */
+    if (reply.score < beta)
+        *score = reply.score;
+    return 1;
 }
 
 /* The reference's quiet-check stage includes direct and discovered checks.
@@ -3184,6 +3200,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
        carry the last evaluation for this side forward, as the reference does. */
     int earlier_eval = ply >= 2 ? stats->static_eval_at_ply[ply - 2] : INFINITE_SCORE;
     int static_eval = earlier_eval;
+    int improving = 0;
     int uncorrected_eval = NO_STATIC_EVAL;
     struct CorrectionHistory *history_row = NULL;
     struct CorrectionIndex index;
@@ -3209,6 +3226,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
             static_eval = corrected_static_eval(uncorrected_eval, correction);
         }
         stats->static_eval_at_ply[ply] = static_eval;
+        improving = static_eval > earlier_eval;
         /* On a main-search miss, the reference saves the raw evaluation
            together with its PV flag before any early return. */
         if (main_search && excluded == NULL && entry == NULL && stats->table != NULL)
@@ -3220,7 +3238,6 @@ static int search_window(const struct Position *position, int depth, int ply, in
                                   stats->static_eval_at_ply[ply - 1], static_eval);
         if (depth > 0 && node_type != PV_NODE) {
             int estimate = pruning_estimate(entry, position, ply, static_eval, stats->nodes);
-            int improving = static_eval > earlier_eval;
             int opponent_worsening = ply > 0 && static_eval + stats->static_eval_at_ply[ply - 1] > 2;
             /* Razoring enters quiescence on this same board. We have
                already checked for a cycle on entry to this node. */
@@ -3242,13 +3259,13 @@ static int search_window(const struct Position *position, int depth, int ply, in
             }
             /* If even a pass can reach beta, this scout can stop. Depths
                from 14 onward require a separate verification search. */
-            if (excluded == NULL && ply > 0 && depth < 14 && previous_to != NULL_MOVE_TO
+            if (excluded == NULL && ply > 0 && ply >= stats->min_null_ply && previous_to != NULL_MOVE_TO
                 && stats->move_stat_at_ply[ply - 1] < 15075
                 && estimate >= beta && estimate >= static_eval
                 && static_eval >= beta - 23 * depth + 201 - 5 * improving
                 && has_non_pawn_material(position)) {
                 int null_score;
-                if (!search_after_pass(position, depth, ply, node_type, beta, estimate, history,
+                if (!search_after_pass(position, depth, ply, node_type, beta, estimate, previous_to, history,
                                        hints, stats, &null_score)) {
                     free(moves);
                     return 0;
@@ -3259,6 +3276,8 @@ static int search_window(const struct Position *position, int depth, int ply, in
                     free(moves);
                     return 1;
                 }
+                /* Verification may have refreshed this ply's evaluation. */
+                static_eval = stats->static_eval_at_ply[ply];
             }
             if (depth > 3 && abs(beta) < -TABLEBASE_LOSS) {
                 int margin = 170 - 53 * improving - 30 * opponent_worsening;
@@ -3370,7 +3389,6 @@ static int search_window(const struct Position *position, int depth, int ply, in
     struct Move failed_moves[32];
     int failed_count = 0;
     int move_number = 0;
-    int improving = static_eval > earlier_eval;
     for (int i = 0; i < count; i++) {
         if (in_check && i == after_preferred) {
             count = generate_ordered_evasions(position, moves, hints, replies, preferred);

@@ -6350,6 +6350,45 @@ The existing search rules reproduced all 14 depth-ten results in a test
 build. The public engine now accepts depths one through ten, and the
 regular comparison runs every position at each of those depths.
 
+## Lesson 145 — Can a legal move confirm a pass?
+
+A null move gives the opponent a turn on the same board. If our score
+still reaches beta, a scout search can often stop there. At a local
+depth of 14 or more, the reference asks a second question before taking
+that cutoff. Can the original side reach beta with the move still theirs?
+
+Both searches use the same reduced depth. After the pass, the opponent
+searches with the window from `-beta` to `1 - beta`. We undo the pass,
+so verification starts at the original ply, with the original side to
+move and the window from `beta - 1` to `beta`. If verification reaches
+beta, we keep the pass score, subject to the usual cap on mate-like
+scores. If it falls short, we continue the original search at full depth.
+
+The focused test gives White a king on a1 and a knight on b1 against
+a black king on c2 and a rook on h1. The rook pins the knight, and
+**Ka2 is White's only legal move**. We give the pass and Ka2 known
+scores in the transposition table so we can change one answer at a
+time. These are internal search scores. Beta is 745 and the pass scores
+800 throughout.
+
+| Local depth | Score after Ka2 | Returned score | Times White tries Ka2 |
+| ---: | ---: | ---: | ---: |
+| 13 | 744 | 800 | 0 |
+| 14 | 745 | 800 | 1 |
+| 14 | 744 | 744 | 2 |
+
+In the last row, Ka2 is tried once during verification and again during
+the full search. The reference and C engine agree on all three rows,
+including the number of visits.
+
+Why doesn't verification immediately try the same pass? The search
+remembers the earliest ply at which another pass is allowed. In this
+test verification starts at ply 2 with six plies left. The earliest
+allowed ply is `2 + (3 * 6) / 4`, which is 6 with C integer division.
+At ply 6 a descendant can pass again. While the outer verification is
+active, a successful pass there can cut off directly. Returning from
+verification clears the restriction for the next branch.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

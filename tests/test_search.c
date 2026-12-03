@@ -1931,7 +1931,8 @@ static void test_null_move_pruning(void)
     int pass_score;
     stats.static_eval_at_ply[2] = 400;
     stats.nodes = 0;
-    assert(search_after_pass(&position, 2, 2, SCOUT_NODE, 245, 400, &history, NULL, &stats, &pass_score));
+    assert(search_after_pass(&position, 2, 2, SCOUT_NODE, 245, 400, last_square,
+                             &history, NULL, &stats, &pass_score));
     assert(pass_score == -500 && stats.nodes > 0 && history.count == 1);
     stats.nodes = ULLONG_MAX;
     assert(!negamax(&position, 2, 2, SCOUT_NODE, 244, 245, last_square, &capture,
@@ -1942,6 +1943,68 @@ static void test_null_move_pruning(void)
                    &history, NULL, &stats, &result));
     assert(history.count == 1 && result.score >= 245 && stats.nodes > 1);
     expect_move(result, "d1d8");
+}
+
+static void test_null_move_verification(void)
+{
+    /* The rook on h1 pins Nb1. The black king covers b2, so Ka2 is
+       White's only move. Give the pass and Ka2 independent table scores. */
+    struct Position position = position_from_fen("8/8/8/8/8/8/2k5/KN5r", "w", "-");
+    struct Position passed;
+    assert(enter_null_child(&position, &passed, NULL));
+    struct Position after_ka2 = position;
+    assert(play_uci_move(&after_ka2, "a1a2"));
+    struct PositionHistory history = { 0 };
+    remember_position(&history, &position);
+    int ply = 2;
+    int beta = 745;
+    int previous_to = find_king(&position, BLACK);
+    struct {
+        int depth, min_null_ply, ka2_score, expected_score, ka2_visits;
+    } cases[] = {
+        { 13, 0, 744, 800, 0 }, /* The pass alone settles a shallow scout. */
+        { 14, 0, 745, 800, 1 }, /* Ka2 confirms at beta. Keep the pass score. */
+        { 14, 0, 744, 744, 2 }, /* Try Ka2 in verification and again at full depth. */
+        { 14, 3, 744, 744, 1 }, /* Inside verification and too early to pass. */
+        { 14, 2, 744, 800, 0 }  /* Passing resumes here without another verification. */
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct SearchStats stats = { 0 };
+        struct SearchResult result;
+        stats.table = &table;
+        stats.min_null_ply = cases[i].min_null_ply;
+        clear_search_table(&table);
+        seed_table_entry(&position, 900, 0, EVAL_ONLY_DEPTH, ply, BOUND_NONE, 0, NULL);
+        seed_table_entry(&passed, -900, -800, 20, ply + 1, BOUND_EXACT, 0, NULL);
+        seed_table_entry(&after_ka2, -900, -cases[i].ka2_score, 20, ply + 1, BOUND_EXACT, 0, NULL);
+        assert(negamax(&position, cases[i].depth, ply, CUT_NODE, beta - 1, beta,
+                       previous_to, NULL, &history, NULL, &stats, &result));
+        assert(result.score == cases[i].expected_score);
+        assert(stats.nodes == (unsigned)cases[i].ka2_visits);
+        assert(stats.min_null_ply == cases[i].min_null_ply && history.count == 1);
+        /* A confirmation leaves the six-ply verification on the original
+           board. The cutoff itself writes no fourteen-ply result. */
+        if (cases[i].ka2_score == beta)
+            assert(find_table_entry(&table, &position)->depth == 6);
+    }
+
+    /* One ply from the search limit, passing returns White's queen
+       advantage without playing a move. Force the first real move in
+       verification to fail, then retry with the same history and stats. */
+    position = position_from_fen("7k/8/8/8/8/8/8/K2Q4", "w", "-");
+    history.count = 0;
+    remember_position(&history, &position);
+    previous_to = find_king(&position, BLACK);
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    stats.nodes = ULLONG_MAX;
+    assert(!negamax(&position, 14, MAX_SEARCH_PLY - 1, CUT_NODE, 744, 745,
+                    previous_to, NULL, &history, NULL, &stats, &result));
+    assert(stats.min_null_ply == 0 && history.count == 1);
+    stats.nodes = 0;
+    assert(negamax(&position, 14, MAX_SEARCH_PLY - 1, CUT_NODE, 744, 745,
+                   previous_to, NULL, &history, NULL, &stats, &result));
+    assert(result.score == 900 && stats.nodes == 1);
 }
 
 static void test_table_mate_distance(void)
@@ -4738,6 +4801,7 @@ int main(void)
     test_razoring();
     test_reverse_futility();
     test_null_move_pruning();
+    test_null_move_verification();
     test_table_mate_distance();
     test_table_on_checkmated_board();
     test_table_move_ordering();
