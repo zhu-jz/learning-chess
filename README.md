@@ -6663,6 +6663,52 @@ on each retry. Each engine has its own move column because ordering can
 change after the first difference. The comparison also sums the visits
 at every depth and checks them against that engine's cumulative UCI count.
 
+## Lesson 152 — Why does Black search the Sicilian reply twice?
+
+On the second depth-17 visit to `e2e4`, playing White's move takes the
+counter from 201,378 to 201,379. Black tries all 20 replies in the same
+order in both engines. The first five agree on the move, score, and
+number of nodes. That includes 90,185 nodes for `e7e5` alone.
+
+| Replies in search order | Learning engine nodes | Native reference nodes |
+| --- | ---: | ---: |
+| First five (`e7e5`, `d7d5`, `g8f6`, `b8c6`, `d7d6`) | 100,358 | 100,358 |
+| Sixth (`c7c5`) | 12,598 | 13,200 |
+| Seventh (`e7e6`) | 6,408 | 11,392 |
+| Last thirteen | 391 | 206 |
+
+The seventh reply has the largest gap. The sixth is the one to study
+first because both engines reach it at exactly **301,737 nodes**.
+At that point Black needs to improve on −108 internal score units. A
+one-point scout window tests whether `c7c5` can beat that score. The
+scout returns −106 from Black's side, enough to justify a wider search
+for the principal variation. Both passes use depth 14 after Black's move.
+
+| Work spent on `c7c5` | Learning engine nodes | Native reference nodes | Returned score for Black |
+| --- | ---: | ---: | ---: |
+| Play the move | 1 | 1 | |
+| Scout | 2,272 | 2,272 | −106 |
+| Wider principal-variation search | 10,325 | 10,927 | −85 |
+
+All **602 extra nodes** for this reply occur in the wider search. Both
+engines enter it at node **304,010**, with White to move and a window of
+70 to 108 from White's side. Both return 85. This gives us a position,
+window, and search depth at which to compare White's next decision.
+
+To reproduce the reply table, repeat the Lesson 151 build commands with
+a fresh reference copy, using `lesson152-native` and `lesson152-root.exe`
+as the build names. Run the comparison with the new option.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\compare_root_moves.py build\lesson152-root.exe build\lesson152-native\minifish.exe --replies
+```
+
+The tool shows Black's replies inside the first differing root visit. It
+prints the nodes spent before and during the wider search of the first
+differing reply. For `c7c5`, the 2,273 nodes before that search include
+the move itself. The separate `1 / 1` outside all completed replies is
+White's `e2e4`.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

@@ -3652,9 +3652,14 @@ static int search_window(const struct Position *position, int depth, int ply, in
             /* At the root, get the improving move's line even if the scout
                reached beta. Below the root that bound already settles the cutoff. */
             if (success && node_type == PV_NODE && -reply.score > alpha
-                && (ply == 0 || -reply.score < beta))
+                && (ply == 0 || -reply.score < beta)) {
+#ifdef TRACE_ROOT_MOVES
+                if (ply == 1 && excluded == NULL)
+                    fprintf(stderr, "reply-pv %llu\n", stats->nodes);
+#endif
                 success = negamax(&child, child_depth, ply + 1, PV_NODE, -beta, -alpha,
                                   to, NULL, history, hints, stats, &reply);
+            }
         }
         /* Pop even on failure, before a cutoff or the next sibling move. */
         if (history != NULL)
@@ -3665,16 +3670,21 @@ static int search_window(const struct Position *position, int depth, int ply, in
             return 0;
         }
         int score = -reply.score;
+#ifdef TRACE_ROOT_MOVES
+        /* A singular verification tries alternatives at the same ply.
+           Its work is already included in the enclosing move's interval. */
+        if (root != NULL || (ply == 1 && excluded == NULL)) {
+            char name[6];
+            move_to_string(moves[i], name);
+            fprintf(stderr, "%s %d %d %s %llu %llu %d\n",
+                    ply == 0 ? "root-move" : "reply-move", stats->root_depth,
+                    move_number, name, nodes_before_move, stats->nodes, score);
+        }
+#endif
         if (root != NULL) {
             /* A scout and its re-search produce one result for this move. */
             root->average = (2 * score + root->average) / 3;
             root->score = move_number == 1 || score > alpha ? score : -INFINITE_SCORE;
-#ifdef TRACE_ROOT_MOVES
-            char name[6];
-            move_to_string(root->move, name);
-            fprintf(stderr, "root-move %d %d %s %llu %llu %d\n",
-                    stats->root_depth, move_number, name, nodes_before_move, stats->nodes, score);
-#endif
 #ifdef TRACE_SEARCH_MOVES
             char played[6];
             move_to_string(root->move, played);

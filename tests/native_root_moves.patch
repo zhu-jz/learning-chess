@@ -6,12 +6,20 @@ diff --git a/search.c b/search.c
      if (rootNode && time_elapsed() > 3000) {
        char buf[16];
        printf("info depth %d currmove %s currmovenumber %d\n",
-@@ -1224,3 +1225,8 @@
-     if (rootNode) {
+@@ -1207,2 +1208,4 @@
++      if (ss->ply == 1 && !excludedMove && moveCount > 1)
++        fprintf(stderr, "reply-pv %llu\n", (unsigned long long)pos->nodes);
+       value = -search_PV(pos, ss+1, -beta, -alpha, newDepth);
+     }
+@@ -1224,3 +1227,11 @@
++    if (rootNode || (ss->ply == 1 && !excludedMove)) {
 +      char name[16];
-+      fprintf(stderr, "root-move %d %d %s %llu %llu %d\n",
++      fprintf(stderr, "%s %d %d %s %llu %llu %d\n",
++              rootNode ? "root-move" : "reply-move",
 +              pos->rootDepth, moveCount, uci_move(name, move, is_chess960()),
 +              (unsigned long long)nodesBeforeMove,
 +              (unsigned long long)pos->nodes, value);
++    }
+     if (rootNode) {
        RootMove *rm = NULL;
        for (int idx = 0; idx < pos->rootMoves->size; idx++)
