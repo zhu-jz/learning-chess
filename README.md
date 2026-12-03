@@ -6515,6 +6515,59 @@ The completed search chooses `a1a2` at **−1,104 cp** from White's
 perspective after **14,143 nodes**. From the ordinary starting position,
 both engines choose `e2e4` at **+70 cp** after **46,307 nodes**.
 
+## Lesson 149 — When is passing better than moving?
+
+White's bishop on h1 is boxed in by its own pawn on g2. A black pawn
+on g3 blocks that pawn, and the pawns on d4 and d5 block each other.
+Only the kings can move. Each king attacks the opposing d-pawn and
+guards its own. Every legal king move gives up that protection.
+
+```text
+ucinewgame
+position fen 8/8/8/3pK3/2kP4/6p1/6P1/7B w - - 0 1
+go depth 13
+ucinewgame
+position fen 8/8/8/3pK3/2kP4/6p1/6P1/7B b - - 0 1
+go depth 13
+```
+
+Changing the side to move shows which d-pawn falls first. Both engines
+give these results. UCI reports the score from the side to move.
+
+| Side to move | First two plies of the principal variation | Score | Nodes |
+| --- | --- | ---: | ---: |
+| White | Kf5 Kxd4 | +299 cp | 14,016 |
+| Black | Kd3 Kxd5 | −1,058 cp | 55,082 |
+
+We can ask a more precise question inside the search. With White to
+move, can White reach **500 internal score units**? The focused test
+starts a scout at ply one with local depth 14, an empty transposition
+table, and the ordinary NNUE evaluator. We choose the window 499 to
+500 so that the cutoff decision is reproducible.
+
+| Search | Returned score | Decision |
+| --- | ---: | --- |
+| Give Black the move | 671 | Verify the apparent cutoff |
+| Give White the move, with six plies left | 481 | Reject the cutoff and resume the original search |
+| Finish the original search | 493 | Return an upper bound below 500 |
+
+The C engine and the reference agree on all three scores and count
+**599 nodes** for the whole scout. The two UCI searches above show the
+effect of the side to move. The focused test supplies the depth and
+window that expose this particular rejection.
+
+To repeat the scout and see the verification in PowerShell, use the
+compiler and build directory from the instructions below.
+
+```powershell
+gcc -std=c11 -O0 -DTRACE_SEARCH_MOVES tests\test_blocked_bishop.c -o build\test-blocked-bishop.exe -lm
+.\build\test-blocked-bishop.exe 2> build\lesson149-scout.txt
+Select-String -Path build\lesson149-scout.txt -Pattern '^null-verify ply 1 '
+```
+
+Both sides to move now appear in the regular comparison at depths one
+through thirteen.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
@@ -6553,7 +6606,7 @@ After compiling, run:
 ```
 
 With the reference engine in `minifish-reference-2026-11-05`, run the
-182 fixed-depth comparisons and return a failing exit status on any difference.
+208 fixed-depth comparisons and return a failing exit status on any difference.
 
 ```powershell
 .\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --strict

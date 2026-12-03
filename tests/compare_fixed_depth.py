@@ -21,6 +21,8 @@ POSITIONS = [
     ("Check evasion", "fen 4r2k/8/8/1B6/8/8/8/4K3 w - - 0 1"),
     ("Queen mate in two", "fen 7k/8/4K3/8/1Q6/8/8/8 w - - 0 1"),
     ("Pawn ending", "fen 8/7p/8/8/8/8/2k5/K7 w - - 0 1"),
+    ("Blocked bishop (White)", "fen 8/8/8/3pK3/2kP4/6p1/6P1/7B w - - 0 1"),
+    ("Blocked bishop (Black)", "fen 8/8/8/3pK3/2kP4/6p1/6P1/7B b - - 0 1"),
     ("Fifty-move boundary", "fen 8/7p/8/8/8/8/2k5/K7 w - - 99 1"),
 ]
 
