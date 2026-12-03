@@ -6477,6 +6477,44 @@ twelfth iteration. Six came from the castling-rights position and two
 from the pawn ending. All eight confirmed the cutoff. The focused test
 from Lesson 145 also covers a verification that falls short.
 
+## Lesson 148 — What if the pass score equals beta?
+
+The public engine now accepts `go depth 13`. Across our 14 positions,
+both engines ran 15 null-move verifications during the thirteenth
+iteration. Fourteen occurred in the castling-rights position and one
+in the pawn ending. All 15 confirmed the cutoff.
+
+The pawn ending shows why equality matters. On one side line, White's
+king has reached a7, Black's king is on c2, and Black's promoted queen
+is on h1. Black has the move. The trace gives the scores in Black's
+internal search units.
+
+```text
+null-verify ply 11 depth 14 to 5 beta 2298 pass 2298 verified 2409 iteration 13
+```
+
+The scout asks whether Black can score **at least 2,298**. The pass
+scores exactly 2,298, which qualifies for verification at local depth
+14. Searching the original board with five plies left gives 2,409.
+That confirms the cutoff, and the caller receives the pass score of
+2,298. A verification score below 2,298 would have sent the caller
+back to the full search.
+
+To reproduce the line, start with the original pawn ending so the search reaches this
+board with the same history and table entries. Filtering by iteration
+separates this visit from the two verifications at depth twelve.
+
+```powershell
+gcc -std=c11 -O0 -DTRACE_SEARCH_MOVES main.c -o build\lesson148-trace.exe -lm
+@('position fen 8/7p/8/8/8/8/2k5/K7 w - - 0 1', 'go depth 13', 'quit') |
+    .\build\lesson148-trace.exe 2> build\lesson148-trace.txt
+Select-String -Path build\lesson148-trace.txt -Pattern 'null-verify .* iteration 13$'
+```
+
+The completed search chooses `a1a2` at **−1,104 cp** from White's
+perspective after **14,143 nodes**. From the ordinary starting position,
+both engines choose `e2e4` at **+70 cp** after **46,307 nodes**.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
@@ -6515,7 +6553,7 @@ After compiling, run:
 ```
 
 With the reference engine in `minifish-reference-2026-11-05`, run the
-168 fixed-depth comparisons and return a failing exit status on any difference.
+182 fixed-depth comparisons and return a failing exit status on any difference.
 
 ```powershell
 .\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\learning-chess.exe --strict

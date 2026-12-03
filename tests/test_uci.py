@@ -1312,7 +1312,7 @@ class UciTests(unittest.TestCase):
         self.expect_exit()
 
     def test_iterative_deepening_reports_all_iterations(self):
-        self.send("go depth 12\n")
+        self.send("go depth 13\n")
         for depth, seldepth, score, nodes, pv in [
                 (1, 1, 87, 35, ["e2e4"]),
                 (2, 2, 87, 56, ["e2e4"]),
@@ -1326,7 +1326,9 @@ class UciTests(unittest.TestCase):
                 (10, 10, 45, 11413, ["e2e4", "e7e5", "d2d4", "d7d5", "d4e5", "d5e4", "d1d8", "e8d8"]),
                 (11, 11, 67, 17050, ["e2e4", "e7e5", "g1f3", "g8f6", "b1c3", "d7d5", "e4d5", "e5e4", "f3e5"]),
                 (12, 13, 64, 37752, ["e2e4", "d7d5", "e4d5", "c7c6", "d2d4", "c6d5", "c1g5", "b8c6",
-                                     "f1b5", "g8f6", "b1c3", "e7e6"])]:
+                                     "f1b5", "g8f6", "b1c3", "e7e6"]),
+                (13, 14, 70, 46307, ["e2e4", "d7d5", "e4d5", "c7c6", "d2d4", "c6d5", "c2c4", "b8c6",
+                                     "b1c3", "e7e6", "c4c5", "e6e5", "d4e5", "f8c5", "c3d5"])]:
             self.assertEqual(self.read_search_info(depth, seldepth), ("cp", score, nodes, pv))
         self.expect("bestmove e2e4")
         self.expect_position(START_POSITION)
@@ -1838,10 +1840,10 @@ class UciTests(unittest.TestCase):
     def test_go_validation_and_counter_preservation(self):
         self.send("position fen " + SAMPLE_FEN + "\n")
         for command in ["go", "go infinite", "go movetime 100", "go depth", "go depth 0",
-                        "go depth 13", "go depth -1", "go depth 1x", "go depth 1 extra",
+                        "go depth 14", "go depth -1", "go depth 1x", "go depth 1 extra",
                         "go depth 2147483648"]:
             self.send(command + "\n")
-            self.expect("info string Invalid go command: expected go depth 1..12")
+            self.expect("info string Invalid go command: expected go depth 1..13")
             self.expect_position(SAMPLE_POSITION)
         for pieces in [{}, {"a1": "K"}, {"a8": "k"},
                        {"a1": "K", "h1": "K", "a8": "k"}]:

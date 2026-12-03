@@ -51,7 +51,7 @@ static const struct Move empty_move = { -1, -1, EMPTY, -1, -1, -1 };
 enum { MAX_MOVES = 64 * 64 * 4 };
 
 /* Static NNUE scores stop at 31743. Leave room above them for mate distances. */
-enum { MATE_SCORE = 32000, INFINITE_SCORE = 32001, MAX_SEARCH_DEPTH = 12 };
+enum { MATE_SCORE = 32000, INFINITE_SCORE = 32001, MAX_SEARCH_DEPTH = 13 };
 /* Quiescence can follow checks beyond the requested depth. Bound recursion
    even when a long sequence does not repeat a position. */
 enum { MAX_SEARCH_PLY = 128 };
@@ -2479,8 +2479,8 @@ static int search_after_pass(const struct Position *position, int depth, int ply
     if (!success)
         return 0;
 #ifdef TRACE_SEARCH_MOVES
-    fprintf(stderr, "null-verify ply %d depth %d to %d beta %d pass %d verified %d\n",
-            ply, depth, child_depth, beta, *score, reply.score);
+    fprintf(stderr, "null-verify ply %d depth %d to %d beta %d pass %d verified %d iteration %d\n",
+            ply, depth, child_depth, beta, *score, reply.score, stats->root_depth);
 #endif
     /* A confirmation keeps the pass score. A refutation tells the caller
        to continue at the original depth. */
