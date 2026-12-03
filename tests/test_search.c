@@ -2139,15 +2139,51 @@ static void test_table_move_ordering(void)
     assert(result.pv_length == 0 && result.score == 0);
     expect_same_move(entry->move, right);
 
-    /* A stale hint cannot keep a depth-one PV visit out of quiescence. */
+    /* A stale hint keeps the full PV depth. Only legal moves can enter the line. */
     set_start_position(&position);
-    struct Move illegal = legal_move_named(position, "e2e4");
-    illegal.to = illegal.from;
+    struct Move illegal = { 41, 27, EMPTY, -1, -1, -1 }; /* b6d4, from an empty square. */
     seed_table_entry(&position, 0, 0, 1, 1, BOUND_UPPER, 0, &illegal);
     stats.nodes = 0;
     assert(negamax(&position, 1, 1, PV_NODE, -1, 1,
                    -1, NULL, NULL, NULL, &stats, &result));
-    assert(stats.nodes == 0 && result.pv_length == 0 && result.score == 0);
+    assert(stats.nodes > 0 && result.pv_length == 1 && result.score == 0);
+    struct Position child = position;
+    char name[6];
+    move_to_string(result.pv[0], name);
+    assert(play_uci_move(&child, name));
+}
+
+static void test_capture_hint_from_another_position(void)
+{
+    char *white_fields[6] = { "rn1qkbnr/pp3pp1/2p1p3/4P2p/2BP3P/5b2/PP3PP1/RNBQK2R",
+                               "w", "KQkq", "-", "0", "4" };
+    char *black_fields[6] = { "r3kbnr/pp2pppp/1q2b3/3p4/3Q4/2P5/PPB2PPP/RNB1K2R",
+                               "b", "KQkq", "-", "0", "3" };
+    struct Position white, black;
+    assert(read_fen(&white, white_fields) && read_fen(&black, black_fields));
+    uint64_t white_key = search_table_key(&white);
+    uint64_t black_key = search_table_key(&black);
+    assert(white_key != black_key);
+    assert(table_group_index(white_key) == table_group_index(black_key));
+    assert((uint16_t)white_key == (uint16_t)black_key);
+    clear_search_table(&table);
+    seed_table_entry(&white, -440, 100, 10, 10, BOUND_UPPER, 0, NULL);
+    struct Move capture = legal_move_named(black, "b6d4");
+    seed_table_entry(&black, 0, 291, 0, 10, BOUND_LOWER, 0, &capture);
+
+    /* The group and tag match. Black's shallow search changes the move
+       in the slot while White's deeper upper bound survives. */
+    struct TranspositionEntry *entry = find_table_entry(&table, &white);
+    assert(entry != NULL && entry->depth == 10 && entry->score == 100);
+    expect_same_move(entry->move, capture);
+    assert(white.board[capture.from] == EMPTY && white.board[capture.to] == WHITE_PAWN);
+    struct SearchStats stats = { 0 };
+    stats.table = &table;
+    stats.root_depth = 20;
+    stats.root_window = 38;
+    struct SearchResult result;
+    assert(negamax(&white, 4, 10, SCOUT_NODE, 60, 61, -1, NULL, NULL, NULL, &stats, &result));
+    assert(stats.nodes == 21 && result.score == 39);
 }
 
 static void test_depth_after_alpha_improves(void)
@@ -4829,6 +4865,7 @@ int main(void)
     test_table_mate_distance();
     test_table_on_checkmated_board();
     test_table_move_ordering();
+    test_capture_hint_from_another_position();
     test_pv_depth_reduction();
     test_cut_node_depth_without_table_move();
     test_depth_after_alpha_improves();

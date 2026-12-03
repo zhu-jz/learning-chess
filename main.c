@@ -1620,6 +1620,8 @@ static int evasion_score(const struct Position *position, struct Move move,
 
 static int is_quiet_move(const struct Position *position, struct Move move)
 {
+    if (move.rook_from >= 0)
+        return 1;
     return position->board[move.to] == EMPTY
         && move.en_passant_capture_square == -1 && move.promotion == EMPTY;
 }
@@ -3182,16 +3184,23 @@ static int search_window(const struct Position *position, int depth, int ply, in
        matching table move can guide ordering at any saved depth. */
     if (preferred != NULL && move_index(moves, count, preferred) < 0)
         preferred = NULL;
+    /* Two positions can share a table tag. Search depth uses the hint
+       as stored. Only a move found on this board can be played first. */
+    const struct Move *depth_hint = preferred;
     const struct Move *table_move = NULL;
-    if (entry != NULL && entry->move.from >= 0 && move_index(moves, count, &entry->move) >= 0)
-        table_move = &entry->move;
+    if (entry != NULL && entry->move.from >= 0) {
+        if (ply > 0 && preferred == NULL)
+            depth_hint = &entry->move;
+        if (move_index(moves, count, &entry->move) >= 0)
+            table_move = &entry->move;
+    }
     if (ply > 0 && preferred == NULL)
         preferred = table_move;
     /* At the root we already have a candidate. Below it, an unchecked PV
        node without a preferred move searches one ply less. At depth one
        this enters quiescence on the same board without counting a move. */
     if (depth > 0 && ply > 0 && node_type == PV_NODE && !in_check
-        && preferred == NULL && stats->table != NULL) {
+        && depth_hint == NULL && stats->table != NULL) {
         depth--;
 #ifdef TRACE_SEARCH_MOVES
         fprintf(stderr, "pv-reduction ply %d depth %d to %d nodes %llu\n",
@@ -3218,7 +3227,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
         index = correction_index(position);
         correction = evaluation_correction(&stats->corrections[position->side_to_move], index);
     }
-    int likely_fail_low = node_type == PV_NODE && preferred != NULL && entry != NULL
+    int likely_fail_low = node_type == PV_NODE && depth_hint != NULL && entry != NULL
                           && (entry->bound == BOUND_UPPER || entry->bound == BOUND_EXACT)
                           && entry->depth >= depth;
     /* A full-depth visit can leave an evaluation for a later horizon visit. */
@@ -3313,7 +3322,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
             }
             /* At a cut node we expect one move to reach beta. If the
                table suggests no move, spend one ply less looking for it. */
-            if (node_type == CUT_NODE && depth >= 8 && (entry == NULL || entry->move.from < 0))
+            if (node_type == CUT_NODE && depth >= 8 && depth_hint == NULL)
                 depth--;
         }
     } else if (main_search)
@@ -3354,7 +3363,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
         adjustment -= 1024;
     if (node_type == CUT_NODE)
         adjustment += 2048;
-    if (preferred != NULL && !is_quiet_move(position, *preferred))
+    if (depth_hint != NULL && !is_quiet_move(position, *depth_hint))
         adjustment += 1024;
     if (node_type == PV_NODE)
         adjustment -= 1024;
@@ -3717,7 +3726,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
            Keep the score we found, but skip the remaining moves. */
         if (alpha >= beta) {
             if (stats->cutoffs_at_ply[ply] < 254)
-                stats->cutoffs_at_ply[ply] += preferred == NULL ? 2 : 1;
+                stats->cutoffs_at_ply[ply] += depth_hint == NULL ? 2 : 1;
             break;
         }
     }

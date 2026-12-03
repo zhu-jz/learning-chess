@@ -6760,6 +6760,53 @@ depth 19. The first remaining difference is the Advance Caro-Kann at
 depth 20, where the learning engine counts 1,929,065 nodes and the
 reference counts 1,585,192.
 
+## Lesson 154 — What can a search learn from a move it cannot play?
+
+At depth 20 in the Advance Caro-Kann, our engine used 1,929,065 nodes and
+scored the position at +43 centipawns. The reference used 1,585,192 nodes
+and scored it at +37. The first difference came in a line where White
+could recapture a bishop on f3 with either the queen or the g-pawn.
+
+Two boards in this search have different 64-bit keys but share table
+group 7549 and the 16-bit tag `d29d`. Those are the two parts the
+transposition table uses to recognize a position.
+
+| Node counter | Board | What happens in the shared slot |
+| ---: | --- | --- |
+| 1,133,182 | Black queen on b6, White queen on d4 | A quiescence search saves `b6d4` (Qxd4). The existing depth-ten upper bound survives the shallow write. |
+| 1,190,683 | White to move, b6 empty, White pawn on d4 | White reads `b6d4` as the suggested move. It cannot appear in White's legal move list. |
+
+The move picker and the depth calculation ask different questions. The
+picker requires a legal move. The depth calculation asks whether the
+stored move looks like a capture or promotion on the current board.
+For an ordinary move it checks whether the destination is occupied.
+The White pawn on d4 answers that question even though b6 is empty.
+
+Both engines tried `d1f3` first and `g2f3` second. Our engine had
+discarded the hint before calculating the late-move reduction, so it
+searched `g2f3` at depth four. The reference counted the capture hint
+and searched it at depth three. At node 1,190,688 our engine was still
+inside the recapture, playing `g8h6`. The reference had finished that
+branch and returned to White's next candidate, `b1c3`.
+
+The C search now keeps the stored hint for depth decisions and checks
+the generated moves before using a hint for move ordering or ProbCut.
+The focused test uses the two actual boards to reproduce the collision.
+The fixed Caro-Kann search gives **+37 centipawns and 1,585,192 nodes**
+at depth 20 and matches every iteration through depth 24.
+
+To repeat the comparison using the compiler setup from Lesson 150, run
+
+```powershell
+gcc -std=c11 -O2 -DMAX_SEARCH_DEPTH=24 main.c -o build\lesson154-deep.exe -lm
+.\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\lesson154-deep.exe --position "Advance Caro-Kann" --sweep --max-depth 24 --strict
+```
+
+Across all 16 positions, **379 of 384 iterations match**. Fourteen
+positions now match through depth 24. All 16 agree through depth 21.
+The remaining differences are the check-evasion line at depth 22, where
+only the principal variation differs, and the King's Gambit at depth 23.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
