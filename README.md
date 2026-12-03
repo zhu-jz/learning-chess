@@ -6614,6 +6614,55 @@ and set `--max-depth 17`. Both engines score the position at +40 centipawns
 and report the same line. The difference of 6,024 nodes gives us a specific
 search to investigate. With `--strict`, this difference produces exit code 1.
 
+## Lesson 151 — Which starting move accounts for the extra nodes?
+
+At depth 17 the starting position produced the same principal variation
+and a difference of 6,024 nodes. To locate the difference, read the node
+counter just before searching each root move and again after its last
+re-search. Subtracting the two counts gives all the work spent on that
+visit. Let both engines play the entire iteration so each sibling inherits
+the table entries and move history left by the moves before it.
+
+The engines agree on every root visit through depth 16 and both enter
+depth 17 with **173,604 nodes**. Their first attempt uses a narrow score
+window. They try all 20 moves in the same order, spend the same number of
+nodes on each, and finish at **201,378 nodes**. Their best score is 89,
+exactly the lower edge of the window. This calls for another attempt with
+more room below it. The first move in that retry is `e2e4` again.
+
+| Work at depth 17 | Learning engine nodes | Native reference nodes | Extra reference nodes |
+| --- | ---: | ---: | ---: |
+| First attempt, all 20 moves | 27,774 | 27,774 | 0 |
+| Second attempt, first move (`e2e4`) | 119,756 | 125,157 | 5,401 |
+| Second attempt, remaining 19 moves | 1,382 | 2,005 | 623 |
+| Whole iteration | 148,912 | 154,936 | 6,024 |
+
+Both engines return **85 internal score units** for the second `e2e4`
+visit and publish **+40 centipawns** at the end. The trace identifies the
+first branch with a different node count. The search decision responsible
+for that difference is still open. To study it, follow Black's replies to
+`e2e4` on this second visit, starting at node 201,378.
+
+To repeat the comparison, build a traced learning engine and a traced
+copy of the native reference. From the project root in PowerShell, run
+the copy and patch commands once with a fresh `build\lesson151-native`
+directory as the destination.
+
+```powershell
+New-Item -ItemType Directory -Force build | Out-Null
+$env:Path = 'C:\msys64\ucrt64\bin;C:\msys64\usr\bin;' + $env:Path
+gcc -std=c11 -O2 -DMAX_SEARCH_DEPTH=17 -DTRACE_ROOT_MOVES main.c -o build\lesson151-root.exe -lm
+Copy-Item -Recurse minifish-reference-2026-11-05\minifish build\lesson151-native
+git apply --directory=build/lesson151-native tests/native_root_moves.patch
+& C:\msys64\usr\bin\make.exe -s -C build/lesson151-native build ARCH=x86-64 ATTACKS=magic COMP=mingw -j4
+.\.venv\Scripts\python.exe -B tests\compare_root_moves.py build\lesson151-root.exe build\lesson151-native\minifish.exe
+```
+
+The table shows visits in search order, with move numbers starting at one
+on each retry. Each engine has its own move column because ordering can
+change after the first difference. The comparison also sums the visits
+at every depth and checks them against that engine's cumulative UCI count.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

@@ -3421,6 +3421,9 @@ static int search_window(const struct Position *position, int depth, int ply, in
                 continue;
         }
         move_number++;
+#ifdef TRACE_ROOT_MOVES
+        unsigned long long nodes_before_move = stats->nodes;
+#endif
         stats->move_number_at_ply[ply] = move_number;
         /* An earlier move may have changed the depth for this sibling. */
         int move_limit = 3 + depth * depth;
@@ -3666,6 +3669,12 @@ static int search_window(const struct Position *position, int depth, int ply, in
             /* A scout and its re-search produce one result for this move. */
             root->average = (2 * score + root->average) / 3;
             root->score = move_number == 1 || score > alpha ? score : -INFINITE_SCORE;
+#ifdef TRACE_ROOT_MOVES
+            char name[6];
+            move_to_string(root->move, name);
+            fprintf(stderr, "root-move %d %d %s %llu %llu %d\n",
+                    stats->root_depth, move_number, name, nodes_before_move, stats->nodes, score);
+#endif
 #ifdef TRACE_SEARCH_MOVES
             char played[6];
             move_to_string(root->move, played);

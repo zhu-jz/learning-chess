@@ -1,0 +1,17 @@
+diff --git a/search.c b/search.c
+--- a/search.c
++++ b/search.c
+@@ -913,3 +913,4 @@
++    uint64_t nodesBeforeMove = pos->nodes;
+     if (rootNode && time_elapsed() > 3000) {
+       char buf[16];
+       printf("info depth %d currmove %s currmovenumber %d\n",
+@@ -1224,3 +1225,8 @@
+     if (rootNode) {
++      char name[16];
++      fprintf(stderr, "root-move %d %d %s %llu %llu %d\n",
++              pos->rootDepth, moveCount, uci_move(name, move, is_chess960()),
++              (unsigned long long)nodesBeforeMove,
++              (unsigned long long)pos->nodes, value);
+       RootMove *rm = NULL;
+       for (int idx = 0; idx < pos->rootMoves->size; idx++)

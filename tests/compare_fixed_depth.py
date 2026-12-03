@@ -46,10 +46,10 @@ class Report:
     bound: str
 
 
-def search_iterations(command, position, depth, options, timeout):
+def search_iterations(command, position, depth, options, timeout, stderr=None):
     # The reference searches on a worker. Send quit only after its bestmove.
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          text=True, encoding="utf-8") as engine:
+                          stderr=stderr, text=True, encoding="utf-8") as engine:
         timer = Timer(timeout, engine.kill)
         timer.start()
         try:
