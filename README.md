@@ -6807,6 +6807,60 @@ positions now match through depth 24. All 16 agree through depth 21.
 The remaining differences are the check-evasion line at depth 22, where
 only the principal variation differs, and the King's Gambit at depth 23.
 
+## Lesson 155 — When does a principal variation stop early?
+
+At depth 22 in the Check evasion position, both engines searched the
+same **212,240 nodes**, reached the same selective depth of 22, and
+scored the position at **0 centipawns**. Yet our engine printed a
+19-ply principal variation starting `b5e8 h8g7 e8a4 g7h7 a4c2 h7g8
+c2b3 g8g7 e1d2 ...`, while the reference stopped after eight plies at
+`g8g7`. The same truncation happened at depths 23 and 24.
+
+Follow the first eight plies: `1.Bxe8 Kg7 2.Ba4 Kh7 3.Bc2 Kg8 4.Bb3 Kg7`.
+White reaches ply eight at node **188,201** with window `[-7, 31]`.
+From here `5.Ba4` (`b3a4`) immediately repeats the board after `2.Ba4`.
+Because `alpha` is negative, `has_upcoming_repetition` raises `alpha`
+to the draw estimate for odd node 188,201, which is **+1**. That
+narrows White's window to `[1, 31]`.
+
+| Node counter | Ply | What happens |
+| ---: | ---: | --- |
+| 188,201 | 8 | Upcoming repetition (`b3a4`) raises `alpha` from −7 to +1. |
+| 191,536 | 8 | `e1d2` returns +1. That beats −∞, so it becomes the best score, but it does not beat `alpha` (+1). |
+| 192,005 | 8 | All 14 White moves score at most +1. None beats `alpha`, so ply eight fails low and returns +1. |
+| 192,005 | 7 | Black's `g8g7` scores −1, beating its own `alpha` (−31), and appends whatever line ply eight returned. |
+
+Our old `search_window` copied a move and its reply whenever
+`score > result->score`. When `e1d2` raised `result->score` from −∞ to
++1, our engine saved `e1d2` and its 11-ply continuation even though
+`e1d2` failed low against `alpha`. The reference updates a non-root
+line only when a move strictly beats `alpha`, and appends a child line
+only after a full PV search of that child rather than a scout search.
+At ply eight, no move beat `alpha`, so the reference returned an empty
+line and `g8g7` became the last move of the PV.
+
+`search_window` now tracks whether a child ran a full PV search and
+records a line only when `score > alpha` (or for the first move of a
+root PV search). Seven earlier focused tests in `tests/test_search.c`
+that inspected lines after fail-low or scout searches were updated to
+match, and `test_pv_line_updates` checks fail-low PV nodes, the root
+exception, and the odd/even repetition boundary.
+
+With this change, Check evasion matches at every iteration through
+depth 24. To repeat the comparison using the compiler setup from
+Lesson 150, run:
+
+```powershell
+gcc -std=c11 -O2 -DMAX_SEARCH_DEPTH=24 main.c -o build\lesson155-deep.exe -lm
+.\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\lesson155-deep.exe --position "Check evasion" --sweep --max-depth 24 --strict
+```
+
+Across all 16 positions, **382 of 384 iterations match**. Fifteen of
+16 positions now match through depth 24, and all 16 agree through
+depth 22. The only remaining difference is the King's Gambit at depth
+23, where the learning engine scores +72 centipawns in 3,516,199 nodes
+and the reference scores +77 in 3,919,183 nodes.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:

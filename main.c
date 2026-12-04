@@ -3623,9 +3623,13 @@ static int search_window(const struct Position *position, int depth, int ply, in
             return 0;
         }
         int success;
+        /* Only a full-window search of the reply leaves a line worth
+           copying. A scout's reply proves a bound, not a continuation. */
+        int reply_has_line = 0;
         if (node_type == PV_NODE && move_number == 1) {
             success = negamax(&child, child_depth, ply + 1, PV_NODE, -beta, -alpha,
                               to, NULL, history, hints, stats, &reply);
+            reply_has_line = 1;
         } else {
             int scout_depth = child_depth;
             int scout_type = opposite_scout(node_type);
@@ -3673,6 +3677,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
 #endif
                 success = negamax(&child, child_depth, ply + 1, PV_NODE, -beta, -alpha,
                                   to, NULL, history, hints, stats, &reply);
+                reply_has_line = 1;
             }
         }
         /* Pop even on failure, before a cutoff or the next sibling move. */
@@ -3710,9 +3715,17 @@ static int search_window(const struct Position *position, int depth, int ply, in
            another move beats alpha. UCI counts the root as level one. */
         if (ply == 0 && (move_number == 1 || score > alpha))
             result->selective_depth = stats->deepest_pv_ply + 1;
-        if (score > result->score) {
+        if (score > result->score)
             result->score = score;
-            copy_move_line(result, moves[i], &reply);
+        /* Only a move that beats alpha becomes the line. If none does, a PV
+           visit reports no continuation. The root's first move always has one. */
+        if (score > alpha || (ply == 0 && node_type == PV_NODE && move_number == 1)) {
+            if (node_type == PV_NODE && reply_has_line) {
+                copy_move_line(result, moves[i], &reply);
+            } else {
+                result->pv[0] = moves[i];
+                result->pv_length = 1;
+            }
         }
         if (score > alpha) {
             /* An improvement inside the window can shorten the search of

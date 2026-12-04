@@ -631,8 +631,55 @@ static void test_root_scout_at_beta(void)
         assert(negamax(&position, 1, ply, PV_NODE, -101, -100,
                        -1, &first, NULL, &hints, &stats, &result));
         assert(result.score == -100 && stats.nodes == (ply == 0 ? 4u : 3u));
+        assert(result.pv_length == 1);
         expect_move(result, "c4d5");
     }
+}
+
+static void test_pv_line_updates(void)
+{
+    /* Below the root, a PV node where every move fails low reports no line.
+       At the root, the first move still supplies its line even on a fail-low. */
+    struct Position kings = position_from_fen("7k/8/8/8/8/8/8/K7", "w", "-");
+    struct SearchStats stats = { 0 };
+    struct SearchResult result;
+    assert(negamax(&kings, 2, 1, PV_NODE, 0, 10, -1, NULL, NULL, NULL, &stats, &result));
+    assert(result.score == 0 && result.pv_length == 0);
+
+    struct Move first = legal_move_named(kings, "a1b1");
+    assert(negamax(&kings, 2, 0, PV_NODE, 1, 10, -1, &first, NULL, NULL, &stats, &result));
+    assert(result.score == 0 && result.pv_length == 2);
+    expect_same_move(result.pv[0], first);
+
+    /* Reproduce how an upcoming repetition shortens a PV. After Ka1-a2,
+       Kh8-g8, Ka2-b2 inside the search tree, Black plays Kg8-h8 at ply three.
+       At ply four White can repeat the ply-one board with Kb2-a2, so alpha
+       rises to +1 on odd node 1. Every White move scores zero and fails low,
+       leaving no continuation. Black's Kg8-h8 beats -10, so the parent line
+       stops after that move. */
+    struct PositionHistory history = { 0 };
+    struct Position position = kings;
+    remember_position(&history, &position);
+    prepare_repetition_history(&history);
+    const char *setup[] = { "a1a2", "h8g8", "a2b2" };
+    for (int i = 0; i < 3; i++) {
+        assert(play_uci_move(&position, setup[i]));
+        append_search_position(&history, &position);
+    }
+    struct Move retreat = legal_move_named(position, "g8h8");
+    stats.nodes = 0;
+    assert(negamax(&position, 2, 3, PV_NODE, -10, 10, -1, &retreat, &history, NULL, &stats, &result));
+    assert(result.score == 0 && result.pv_length == 1);
+    expect_same_move(result.pv[0], retreat);
+    check_pv(position, result, 3);
+
+    /* One node later, ply four starts on even node 2, so alpha rises only
+       to -1. White's zero beats -1 and supplies a second move for the line. */
+    stats.nodes = 1;
+    assert(negamax(&position, 2, 3, PV_NODE, -10, 10, -1, &retreat, &history, NULL, &stats, &result));
+    assert(result.score == 0 && result.pv_length == 2);
+    expect_same_move(result.pv[0], retreat);
+    check_pv(position, result, 3);
 }
 
 static void test_first_root_cutoff(void)
@@ -981,13 +1028,10 @@ static void test_main_capture_futility(void)
         int alpha = cases[i].alpha;
         assert(negamax(&position, cases[i].depth, 1, SCOUT_NODE, alpha, alpha + 1,
                        -1, &step, NULL, &hints, &stats, &result));
-        if (cases[i].searched_capture) {
-            expect_same_move(result.pv[0], capture);
-            assert(result.score == 100);
-        } else {
-            expect_same_move(result.pv[0], step);
-            assert(result.score == 0);
-        }
+        /* Both scores fail low, so neither move becomes a line. The score
+           shows whether the capture was searched (100) or skipped (0). */
+        assert(result.pv_length == 0);
+        assert(result.score == (cases[i].searched_capture ? 100 : 0));
     }
 
     /* Put the black king on e5. Now cxd4+ forces a reply even with alpha
@@ -1762,9 +1806,12 @@ static void test_razoring(void)
 
     struct Position checked = position_from_fen("7k/8/5K2/7Q/8/8/8/8", "b", "-");
     stats.static_eval_at_ply[0] = -900;
+    stats.nodes = 0;
     assert(negamax(&checked, 1, 2, SCOUT_NODE, 1000, 1001,
                    -1, NULL, NULL, NULL, &stats, &result));
-    expect_move(result, "h8g8");
+    /* Razoring skips a checked king. Its only escape, Kg8, is searched
+       and fails low, so the scout reports no line. */
+    assert(stats.nodes == 1 && result.score < 1000 && result.pv_length == 0);
     assert(find_table_entry(&table, &checked)->depth == 1);
 
     /* At the exact zero threshold only a cached zero on an even node
@@ -2462,8 +2509,9 @@ static void test_mate_distance_pruning(void)
             int success = negamax(&position, 1, ply, PV_NODE, windows[j][0], windows[j][1],
                                   -1, NULL, NULL, NULL, &stats, &result);
             assert(success && result.score == scores[j] && stats.nodes == nodes[j]);
-            int searched_move = j == 1 || j == 3;
-            assert(result.pv_length == searched_move);
+            /* Only a move that beats alpha becomes the line. The searched
+               move reaches beta in window 1 and fails low in window 3. */
+            assert(result.pv_length == (j == 1));
             assert(stats.deepest_pv_ply == ply);
             check_pv(position, result, ply);
         }
@@ -2541,10 +2589,11 @@ static void test_scout_mate_distance(void)
             assert(negamax(&position, 1, ply, types[i], alpha, alpha + 1,
                            -1, NULL, NULL, &hints, &stats, &result));
             assert(result.score == cases[j].score && stats.nodes == cases[j].nodes);
-            if (stats.nodes == 0)
-                assert(result.pv_length == 0);
-            else
+            /* The searched escape is the line only when it beats alpha. */
+            if (stats.nodes > 0 && result.score > alpha)
                 expect_move(result, "h8g8");
+            else
+                assert(result.pv_length == 0);
         }
     }
 }
@@ -2717,7 +2766,8 @@ static void test_excluded_move_search(void)
         assert(saved_position_count() == 0);
         stats.excluded_at_ply[1] = NULL;
         assert(negamax(&position, 1, 1, SCOUT_NODE, 40, 41, -1, NULL, NULL, NULL, &stats, &result));
-        expect_same_move(result.pv[0], only);
+        /* The only move is searched and fails low, like the restricted search. */
+        assert(result.score <= 40 && result.pv_length == 0);
         assert(stats.nodes == 1);
     }
 
@@ -3785,7 +3835,9 @@ static void test_previous_move_quiets(void)
 
     /* General history favors a6 by three points. Only after e4, two
        reply points give h6 four points instead. No killer or countermove
-       is set, so the first equally good reply reveals the quiet ordering. */
+       is set. Every leaf scores zero, so in a narrow PV window the first
+       reply raises alpha and keeps its place in the line. A scout would
+       report no continuation. */
     struct Move first[] = { d4, e4 };
     struct Move expected[] = { a6, h6 };
     for (int i = 0; i < 2; i++) {
@@ -3794,7 +3846,7 @@ static void test_previous_move_quiets(void)
         hints.continuation[WHITE_PAWN][e4.to].score[BLACK_PAWN][h6.to] = 2;
         struct SearchStats stats = { 0 };
         struct SearchResult result;
-        assert(negamax(&start, 2, 0, SCOUT_NODE, -1, 0, -1, &first[i], NULL, &hints, &stats, &result));
+        assert(negamax(&start, 2, 0, PV_NODE, -1, 1, -1, &first[i], NULL, &hints, &stats, &result));
         assert(result.score == 0 && result.pv_length >= 2);
         expect_same_move(result.pv[0], first[i]);
         expect_same_move(result.pv[1], expected[i]);
@@ -3815,7 +3867,8 @@ static void test_two_plies_back(void)
     struct Move h3 = legal_move_named(position, "h2h3");
 
     /* Keep Black's reply the same. Its row favors a3 by two points;
-       only White's earlier e4 gives h3 three points of its own. */
+       only White's earlier e4 gives h3 three points of its own. As above,
+       a narrow PV window shows the first equally good move at each ply. */
     struct Move first[] = { d4, e4 };
     struct Move expected[] = { a3, h3 };
     for (int i = 0; i < 2; i++) {
@@ -3825,7 +3878,7 @@ static void test_two_plies_back(void)
         hints.continuation[WHITE_PAWN][e4.to].score[WHITE_PAWN][h3.to] = 3;
         struct SearchStats stats = { 0 };
         struct SearchResult result;
-        assert(negamax(&start, 3, 0, SCOUT_NODE, -1, 0, -1, &first[i], NULL, &hints, &stats, &result));
+        assert(negamax(&start, 3, 0, PV_NODE, -1, 1, -1, &first[i], NULL, &hints, &stats, &result));
         assert(result.score == 0 && result.pv_length >= 3);
         expect_same_move(result.pv[0], first[i]);
         expect_same_move(result.pv[1], a6);
@@ -4832,6 +4885,7 @@ int main(void)
     test_selective_depth();
     test_principal_variation_search();
     test_root_scout_at_beta();
+    test_pv_line_updates();
     test_late_move_scout();
     test_first_root_cutoff();
     test_root_generation_order();
