@@ -2725,6 +2725,56 @@ static void test_probcut_verification(void)
     assert(history.count == 1 && stats.nodes == ULLONG_MAX);
 }
 
+static void test_probcut_live_slot(void)
+{
+    /* Two boards from King's Gambit depth 23 share table group 3161 with
+       different tags. The second is reached inside the first's null-move
+       search and replaces its slot before ProbCut checks the table. */
+    char *parent_fields[6] = { "r1b1kbnr/ppp2p2/2np3p/6pq/3PPp1P/2NB1N2/PPP3P1/R1BQK2R",
+                                "b", "kq", "-", "2", "2" };
+    char *writer_fields[6] = { "r1b1kbnr/ppp2p2/7p/3Pp1pQ/4Pp1P/2NB4/PPP3P1/R1B1K2R",
+                                "b", "kq", "-", "0", "2" };
+    struct Position parent, writer;
+    assert(read_fen(&parent, parent_fields) && read_fen(&writer, writer_fields));
+    uint64_t parent_key = search_table_key(&parent);
+    uint64_t writer_key = search_table_key(&writer);
+    assert(parent_key != writer_key);
+    int group = table_group_index(parent_key);
+    assert(group == table_group_index(writer_key));
+    assert((uint16_t)parent_key != (uint16_t)writer_key);
+
+    clear_search_table(&table);
+    seed_table_entry(&parent, 162, 158, 6, 14, BOUND_LOWER, 0, NULL);
+    /* Fill the sibling slots with deeper entries so writer evicts parent. */
+    for (int i = 1; i < ENTRIES_PER_GROUP; i++) {
+        struct TranspositionEntry *sibling = &table.groups[group].entries[i];
+        sibling->occupied = 1;
+        sibling->key_tag = (uint16_t)(i + 1);
+        sibling->depth = 10;
+        sibling->bound = BOUND_LOWER;
+        sibling->generation = table.generation;
+    }
+
+    struct TableProbe probe = probe_search_table(&table, &parent, NULL);
+    assert(probe.saved.occupied && probe.slot == &table.groups[group].entries[0]);
+    assert(probcut_skipped_by_table(&probe, &parent, 9, 14, 160));
+    assert(!probcut_skipped_by_table(&probe, &parent, 9, 14, 158));
+
+    /* A shallow quiescence write replaces the live slot. ProbCut reads the
+       slot's new depth (-1) and no longer skips the trial. */
+    seed_table_entry(&writer, -2211, -1864, -1, 20, BOUND_UPPER, 0, NULL);
+    assert(probe.slot->key_tag == (uint16_t)writer_key && probe.slot->depth == -1);
+    assert(!probcut_skipped_by_table(&probe, &parent, 9, 14, 160));
+
+    /* If the live slot regains depth six with a higher score, the saved
+       score from the initial probe (158) still decides against target 160. */
+    probe.slot->depth = 6;
+    probe.slot->score = 300;
+    assert(probcut_skipped_by_table(&probe, &parent, 9, 14, 160));
+    probe.saved.bound = BOUND_NONE;
+    assert(!probcut_skipped_by_table(&probe, &parent, 9, 14, 160));
+}
+
 static void test_excluded_move_keys(void)
 {
     struct Position position = position_from_fen("4k3/P7/8/3pP3/8/8/8/R3K2R", "w", "d6");
@@ -4928,6 +4978,7 @@ int main(void)
     test_capture_ordering();
     test_probcut_capture_history();
     test_probcut_verification();
+    test_probcut_live_slot();
     test_excluded_move_keys();
     test_excluded_move_search();
     test_singular_search_target();

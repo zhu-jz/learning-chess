@@ -2700,6 +2700,17 @@ static int search_probcut_capture(const struct Position *position, struct Move m
     return success;
 }
 
+static int probcut_skipped_by_table(const struct TableProbe *probe, const struct Position *position,
+                                    int depth, int ply, int target)
+{
+    if (!probe->saved.occupied || probe->saved.bound == BOUND_NONE)
+        return 0;
+    /* A null-move search can replace this slot before ProbCut runs. Read
+       the slot's live depth, but keep the score from the initial lookup. */
+    return probe->slot->depth >= depth - 3
+        && score_from_table(probe->saved.score, ply, position->halfmove_clock) < target;
+}
+
 /* Try the saved capture first. If every trial falls short, best_move
    stays empty and the caller continues its ordinary move loop. */
 static int search_probcut(const struct Position *position, int depth, int ply, int node_type,
@@ -3300,9 +3311,7 @@ static int search_window(const struct Position *position, int depth, int ply, in
             if (depth > 3 && abs(beta) < -TABLEBASE_LOSS) {
                 int margin = 170 - 53 * improving - 30 * opponent_worsening;
                 int target = beta + margin;
-                int skip = entry != NULL && entry->bound != BOUND_NONE && entry->depth >= depth - 3
-                    && score_from_table(entry->score, ply, position->halfmove_clock) < target;
-                if (!skip) {
+                if (!probcut_skipped_by_table(&probe, position, depth, ply, target)) {
                     struct Move capture;
                     int score;
                     if (!search_probcut(position, depth, ply, node_type, target, table_move,

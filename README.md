@@ -6861,6 +6861,58 @@ depth 22. The only remaining difference is the King's Gambit at depth
 23, where the learning engine scores +72 centipawns in 3,516,199 nodes
 and the reference scores +77 in 3,919,183 nodes.
 
+## Lesson 156 — Can a null-move search change ProbCut's table slot?
+
+At depth 23 in the King's Gambit (`1.e4 e5 2.f4`), both engines agreed
+through depth 22 at **2,936,639 nodes**. At depth 23, our engine scored
++72 centipawns in 3,516,199 nodes while the reference scored +77 in
+3,919,183. The first differing node was inside the opening root move
+`2...exf4` and its first reply `3.Nc3`.
+
+Along `2...exf4 3.Nc3 Nc6 4.d4 Qh4+ 5.Ke2 g5 6.Nf3 Qh5 7.Ke1 d6 8.h4 h6
+9.Bd3`, Black reaches ply 14 at depth nine with window `[72, 73]`. A
+table lookup finds this board in group **3161** (tag `8704`) with a
+depth-six lower bound of 158. Before ProbCut can run, Black tries a
+null-move pass. Inside that search (`d4d5`, `c6e5`, `f3e5`, `d6e5`,
+`d1h5`), a ply-20 quiescence visit hashes into the same table group
+(tag `34c9`) and overwrites ply 14's slot.
+
+| Node counter | What the parent sees in group 3161 |
+| ---: | --- |
+| 3,001,384 | Tag `8704`, score 158, lower bound, depth 6. Black starts a null-move search. |
+| 3,001,400 | Tag `34c9`, score −1864, upper bound, depth −1. The null-move search fails low and returns to ply 14. |
+
+Ply 14 now reaches ProbCut with target 160 and required table depth
+`depth - 3` (six). A table entry with depth at least six and score
+below 160 normally lets the engine skip ProbCut. Our old code checked
+the saved depth of six from node 3,001,384, skipped ProbCut, and
+played `e8d8` at node **3,001,401**. The reference read the live
+slot's depth (−1), saw that it was too shallow to suppress ProbCut,
+and tried the ProbCut capture `g5h4` at node **3,001,401** before
+playing `e8d8` at **3,001,402**.
+
+`probcut_skipped_by_table` now splits the two parts of `TableProbe`
+the same way `singular_search_target` did in Lesson 153: the live slot
+supplies the current depth, while the saved copy supplies the initial
+lookup's bound and score. `test_probcut_live_slot` reproduces the
+group-3161 replacement with the two actual boards and checks both
+halves of that decision.
+
+With this change, the King's Gambit finishes depth 23 at **+77
+centipawns and 3,919,183 nodes** and matches every iteration through
+depth 24. To repeat the comparison using the compiler setup from
+Lesson 150, run:
+
+```powershell
+gcc -std=c11 -O2 -DMAX_SEARCH_DEPTH=24 main.c -o build\lesson156-deep.exe -lm
+.\.venv\Scripts\python.exe -B tests\compare_fixed_depth.py build\lesson156-deep.exe --position "King's Gambit" --sweep --max-depth 24 --strict
+```
+
+Across all 16 positions, **384 of 384 iterations match**. Every
+position in the suite now matches the native reference through depth
+24 in score, bound, selective depth, principal variation, node count,
+and best move.
+
 ## Build and try it
 
 From the project root in PowerShell, using MSYS2 UCRT64 GCC:
